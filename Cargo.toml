@@ -145,7 +145,7 @@ turul-a2a-aws-lambda = { version = "0.3.0", path = "crates/turul-a2a-aws-lambda"
 turul-a2a-client = { path = "crates/turul-a2a-client" }
 turul-a2a-auth = { path = "crates/turul-a2a-auth" }
 turul-a2a-patterns = { version = "0.3.0", path = "crates/turul-a2a-patterns" }
-turul-jwt-validator = { version = "0.4", git = "https://github.com/aussierobots/turul-jwt-validator", rev = "00b8bf89e611aaf961fb98db4386c5ff1e0e2bb5", default-features = false }
+turul-jwt-validator = { version = "0.4", default-features = false }
 
 # Sibling repo turul-llm — provider-neutral LLM client abstraction +
 # adapters. Published to crates.io as of 2026-05-23 at v0.1.0; consumed

@@ -4930,7 +4930,8 @@ dependencies = [
 [[package]]
 name = "turul-jwt-validator"
 version = "0.4.0"
-source = "git+https://github.com/aussierobots/turul-jwt-validator?rev=00b8bf89e611aaf961fb98db4386c5ff1e0e2bb5#00b8bf89e611aaf961fb98db4386c5ff1e0e2bb5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55958fe057ab7abcb41b9eb835f5be724e943a5188ca92885b87d200d6e688df"
 dependencies = [
  "jsonwebtoken",
  "reqwest",
