@@ -37,14 +37,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.16"
+version = "0.3.0"
 edition = "2024"
 authors = ["Nick Hortovanyi <nick@aussierobots.com.au>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/aussierobots/turul-a2a"
 keywords = ["a2a", "agent", "protocol", "async", "tokio"]
 categories = ["network-programming", "asynchronous", "web-programming::http-server", "api-bindings"]
-rust-version = "1.94"
+rust-version = "1.94.1"
 homepage = "https://aussierobots.com.au/turul-a2a.html"
 
 [workspace.dependencies]
@@ -88,7 +88,9 @@ http = "1"
 http-body-util = "0.1"
 
 # Auth / JWT
-jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
+# No backend feature here: turul-a2a-auth's features select it, so its tests
+# exercise the selection adopters get.
+jsonwebtoken = "12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 # The TLS stack under reqwest; named directly only to recognise handshake errors.
 rustls = { version = "0.23", default-features = false }
@@ -130,20 +132,20 @@ bytes = "1"
 # turul-agent-skills owns the SKILL.md format (Agent Skills specification).
 # jsonschema supports Draft 2020-12 and is the most widely used Rust validator.
 turul-agent-skills = "0.1"
-jsonschema = "0.60"
+jsonschema = "0.68"
 
-turul-a2a = { version = "0.2.16", path = "crates/turul-a2a" }
-turul-a2a-proto = { version = "0.2.16", path = "crates/turul-a2a-proto" }
-turul-a2a-types = { version = "0.2.16", path = "crates/turul-a2a-types" }
-turul-a2a-aws-lambda = { version = "0.2.16", path = "crates/turul-a2a-aws-lambda" }
+turul-a2a = { version = "0.3.0", path = "crates/turul-a2a" }
+turul-a2a-proto = { version = "0.3.0", path = "crates/turul-a2a-proto" }
+turul-a2a-types = { version = "0.3.0", path = "crates/turul-a2a-types" }
+turul-a2a-aws-lambda = { version = "0.3.0", path = "crates/turul-a2a-aws-lambda" }
 # Path-only: turul-a2a dev-depends on the client and auth crates, and both
 # depend on turul-a2a. A versioned dev-dep would make `cargo publish` of
 # turul-a2a wait on a release that cannot exist yet; cargo strips path-only
 # dev-deps at package time.
 turul-a2a-client = { path = "crates/turul-a2a-client" }
 turul-a2a-auth = { path = "crates/turul-a2a-auth" }
-turul-a2a-patterns = { version = "0.2.16", path = "crates/turul-a2a-patterns" }
-turul-jwt-validator = "0.3.5"
+turul-a2a-patterns = { version = "0.3.0", path = "crates/turul-a2a-patterns" }
+turul-jwt-validator = { version = "0.4", default-features = false }
 
 # Sibling repo turul-llm — provider-neutral LLM client abstraction +
 # adapters. Published to crates.io as of 2026-05-23 at v0.1.0; consumed

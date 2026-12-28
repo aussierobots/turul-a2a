@@ -11,8 +11,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a = "0.2"
-//! turul-a2a-proto = "0.2"
+//! turul-a2a = "0.3"
+//! turul-a2a-proto = "0.3"
 //! async-trait = "0.1"
 //! tokio = { version = "1", features = ["full"] }
 //! ```

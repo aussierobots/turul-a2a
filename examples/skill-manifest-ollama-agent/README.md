@@ -48,7 +48,7 @@ extension.
 
 ## Prerequisites
 
-- Rust 1.85+ (the workspace `rust-version`). Install via
+- Rust 1.94.1+ (the workspace `rust-version`). Install via
   [rustup.rs](https://rustup.rs).
 - A working `echo-agent`. Start with that to confirm your toolchain is
   healthy:

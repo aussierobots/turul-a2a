@@ -15,8 +15,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a = "0.2"
-//! turul-a2a-auth = "0.2"
+//! turul-a2a = "0.3"
+//! turul-a2a-auth = "0.3"
 //! ```
 //!
 //! ```rust,no_run
@@ -37,12 +37,24 @@
 //! # }
 //! ```
 //!
+//! # Features
+//!
+//! JWT validation needs one crypto backend: `aws_lc_rs` (default) or
+//! `rust_crypto`. To select `rust_crypto`, set `default-features = false` both
+//! here and on your own `turul-jwt-validator` dependency, which also defaults
+//! to `aws_lc_rs`. If an application's dependencies enable both, it must install
+//! a `jsonwebtoken` `CryptoProvider` at startup, or the first token validation
+//! panics.
+//!
 //! # Where next
 //!
 //! - [`RedactedApiKeyLookup`] keeps key material out of `Debug` output
 //! - [`turul_a2a::middleware`] for the `A2aMiddleware` trait behind both types
 //! - [`auth-agent`](https://github.com/aussierobots/turul-a2a/tree/main/examples/auth-agent)
 //!   example on GitHub
+
+#[cfg(not(any(feature = "aws_lc_rs", feature = "rust_crypto")))]
+compile_error!("turul-a2a-auth needs a JWT crypto backend: enable `aws_lc_rs` or `rust_crypto`");
 
 pub mod api_key;
 pub mod bearer;

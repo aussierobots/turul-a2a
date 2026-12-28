@@ -30,6 +30,7 @@ cargo test -p turul-a2a-proto              # Proto generation + wire format
 cargo test -p turul-a2a-types              # Types, state machine, wrappers
 cargo test -p turul-a2a                    # Server, storage, handlers, auth, E2E
 cargo test -p turul-a2a-auth               # Auth middleware (API key, Bearer)
+cargo test -p turul-a2a-auth --no-default-features --features rust_crypto   # same suite on the RustCrypto backend; never test this crate with --all-features (both backends on panics)
 cargo test -p turul-a2a-client             # Client library
 cargo check -p turul-a2a-client --target wasm32-unknown-unknown   # Client builds for wasm (ADR-033)
 TURUL_WASM_E2E_URL=http://127.0.0.1:3014 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \

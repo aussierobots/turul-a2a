@@ -12,7 +12,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a-types = "0.2"
+//! turul-a2a-types = "0.3"
 //! ```
 //!
 //! ```rust

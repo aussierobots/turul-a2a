@@ -65,7 +65,7 @@ client  ◄───────────────────────
 
 ## Prerequisites
 
-- Rust 1.85+ (workspace pin).
+- Rust 1.94.1+ (the workspace `rust-version`).
 - `cargo` on `PATH`. No external services. No LLM. No network.
 
 ## Run

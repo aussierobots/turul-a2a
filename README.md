@@ -32,8 +32,8 @@ Proto-first: types are generated from the normative `proto/a2a.proto` (package `
 
 ```toml
 [dependencies]
-turul-a2a = "0.2"
-turul-a2a-client = "0.2"
+turul-a2a = "0.3"
+turul-a2a-client = "0.3"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -112,7 +112,7 @@ Four parity-tested backends. Pick one with a feature flag and pass the instance 
 use turul_a2a_auth::{ApiKeyMiddleware, BearerMiddleware};
 
 let auth = ApiKeyMiddleware::new(Arc::new(my_lookup), "X-API-Key");
-// or: BearerMiddleware::new(jwt_validator, "sub");
+// or: BearerMiddleware::new(jwt_validator);
 
 A2aServer::builder().executor(MyAgent).middleware(Arc::new(auth)).build()?;
 ```
