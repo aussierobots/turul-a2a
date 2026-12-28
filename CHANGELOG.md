@@ -8,6 +8,10 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.3.0] — 2026-12-29
 
+### Added
+
+- `turul-a2a-auth` features `aws_lc_rs` (default) and `rust_crypto` select the JWT crypto backend. For RustCrypto, set `default-features = false, features = ["rust_crypto"]` on both `turul-a2a-auth` and your own `turul-jwt-validator` dependency.
+
 ### Changed
 
 - **Breaking, bearer auth:** `turul-a2a-auth` requires `turul-jwt-validator 0.4` (was 0.3). `BearerMiddleware::new` takes that crate's `JwtValidator`, so if you build one, move your own `turul-jwt-validator` requirement to `"0.4"` in the same update. `JwtValidator::with_algorithms` now takes `turul_jwt_validator::Algorithm` instead of the `jsonwebtoken` type.
@@ -19,7 +23,8 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Move every `turul-a2a*` crate you depend on to 0.3 together; 0.2 and 0.3 types do not mix.
 - Adopters who do not use `BearerMiddleware` need no code change.
-- An application that enables both the `aws_lc_rs` and `rust_crypto` backends of `jsonwebtoken` (for example `turul-a2a-auth` next to a crate that selects `rust_crypto`) must install one at startup, or the first token validation panics. See the `turul-a2a-auth` README. This also affects earlier releases.
+- If you set `default-features = false` on `turul-a2a-auth`, which previously had no effect, you must now enable `aws_lc_rs` or `rust_crypto`, even if you only use API keys.
+- An application that enables both the `aws_lc_rs` and `rust_crypto` backends of `jsonwebtoken` must install one at startup, or the first token validation panics. See the `turul-a2a-auth` README. This also affects earlier releases.
 
 ## [0.2.16] — 2026-11-20
 

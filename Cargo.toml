@@ -88,7 +88,9 @@ http = "1"
 http-body-util = "0.1"
 
 # Auth / JWT
-jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
+# No backend feature here: turul-a2a-auth's features select it, so its tests
+# exercise the selection adopters get.
+jsonwebtoken = "12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 # The TLS stack under reqwest; named directly only to recognise handshake errors.
 rustls = { version = "0.23", default-features = false }
@@ -143,7 +145,7 @@ turul-a2a-aws-lambda = { version = "0.3.0", path = "crates/turul-a2a-aws-lambda"
 turul-a2a-client = { path = "crates/turul-a2a-client" }
 turul-a2a-auth = { path = "crates/turul-a2a-auth" }
 turul-a2a-patterns = { version = "0.3.0", path = "crates/turul-a2a-patterns" }
-turul-jwt-validator = { version = "0.4", git = "https://github.com/aussierobots/turul-jwt-validator", rev = "9975f76ff55601bb28f78fd8e1311039b29bfd91" }
+turul-jwt-validator = { version = "0.4", git = "https://github.com/aussierobots/turul-jwt-validator", rev = "00b8bf89e611aaf961fb98db4386c5ff1e0e2bb5", default-features = false }
 
 # Sibling repo turul-llm — provider-neutral LLM client abstraction +
 # adapters. Published to crates.io as of 2026-05-23 at v0.1.0; consumed

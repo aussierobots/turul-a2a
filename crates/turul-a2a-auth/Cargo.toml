@@ -13,6 +13,12 @@ readme = "README.md"
 documentation = "https://docs.rs/turul-a2a-auth"
 homepage.workspace = true
 
+[features]
+default = ["aws_lc_rs"]
+# JWT crypto backend: enable exactly one.
+aws_lc_rs = ["turul-jwt-validator/aws_lc_rs"]
+rust_crypto = ["turul-jwt-validator/rust_crypto"]
+
 [dependencies]
 turul-a2a = { workspace = true }
 turul-a2a-proto = { workspace = true }
