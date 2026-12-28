@@ -11,7 +11,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a-proto = "0.2"
+//! turul-a2a-proto = "0.3"
 //! serde_json = "1"
 //! ```
 //!

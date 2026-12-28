@@ -6,6 +6,21 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-29
+
+### Changed
+
+- **Breaking, bearer auth:** `turul-a2a-auth` requires `turul-jwt-validator 0.4` (was 0.3). `BearerMiddleware::new` takes that crate's `JwtValidator`, so if you build one, move your own `turul-jwt-validator` requirement to `"0.4"` in the same update. `JwtValidator::with_algorithms` now takes `turul_jwt_validator::Algorithm` instead of the `jsonwebtoken` type.
+- Bearer tokens with an unknown or malformed `crit` header, or with `b64: false`, are rejected. JWKS keys whose `alg` is unsupported or contradicts `kty`/`crv` are skipped.
+- MSRV raised from 1.94 to 1.94.1, which current AWS SDK releases require. Builds on exactly Rust 1.94.0 must update.
+- `turul-a2a-patterns`: `jsonschema 0.60 → 0.68`. Skill schema validation picks up upstream correctness fixes, so some malformed schemas that previously loaded are now rejected.
+
+### Compatibility
+
+- Move every `turul-a2a*` crate you depend on to 0.3 together; 0.2 and 0.3 types do not mix.
+- Adopters who do not use `BearerMiddleware` need no code change.
+- An application that enables both the `aws_lc_rs` and `rust_crypto` backends of `jsonwebtoken` (for example `turul-a2a-auth` next to a crate that selects `rust_crypto`) must install one at startup, or the first token validation panics. See the `turul-a2a-auth` README. This also affects earlier releases.
+
 ## [0.2.16] — 2026-11-20
 
 ### Added

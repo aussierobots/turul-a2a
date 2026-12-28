@@ -49,7 +49,13 @@ fn generate_signing_key() -> (EncodingKey, Value) {
 
 impl Issuer {
     async fn start() -> Self {
-        let (signing_key, jwk) = generate_signing_key();
+        Self::start_with_jwk_alg("ES256").await
+    }
+
+    /// Publishes the P-256 key with `alg` as its declared algorithm.
+    async fn start_with_jwk_alg(alg: &str) -> Self {
+        let (signing_key, mut jwk) = generate_signing_key();
+        jwk["alg"] = alg.into();
         let jwks = json!({ "keys": [jwk] });
         let app = axum::Router::new().route(
             "/jwks",
@@ -85,6 +91,23 @@ fn sign_with(key: &EncodingKey, claims: &Value) -> String {
     let mut header = Header::new(Algorithm::ES256);
     header.kid = Some(KID.into());
     jsonwebtoken::encode(&header, claims, key).expect("sign JWT")
+}
+
+/// Signs with `extra` merged into the protected header, so the signature is
+/// valid and only the header content can cause a rejection.
+fn sign_with_header(key: &EncodingKey, extra: Value, claims: &Value) -> String {
+    let mut header = json!({"alg": "ES256", "typ": "JWT", "kid": KID});
+    for (k, v) in extra.as_object().unwrap() {
+        header[k] = v.clone();
+    }
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let signature =
+        jsonwebtoken::crypto::sign(input.as_bytes(), key, Algorithm::ES256).expect("sign JWS");
+    format!("{input}.{signature}")
 }
 
 fn now() -> u64 {
@@ -210,6 +233,46 @@ async fn every_validator_failure_is_invalid_token() {
             ),
             "{case}: {err:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn unsupported_critical_headers_are_invalid_token() {
+    let issuer = Issuer::start().await;
+    let mw = BearerMiddleware::new(issuer.validator());
+    let sign = |extra| sign_with_header(&issuer.signing_key, extra, &claims("alice", json!({})));
+
+    run(&mw, &sign(json!({})))
+        .await
+        .expect("the same token without critical headers is valid");
+
+    for extra in [
+        json!({"crit": ["urn:example:unknown"], "urn:example:unknown": true}),
+        json!({"crit": "not-an-array"}),
+        json!({"crit": []}),
+        json!({"b64": false, "crit": ["b64"]}),
+        json!({"b64": false}),
+    ] {
+        let err = run(&mw, &sign(extra.clone()))
+            .await
+            .expect_err(&extra.to_string());
+        assert!(
+            matches!(
+                err,
+                MiddlewareError::HttpChallenge(AuthFailureKind::InvalidToken)
+            ),
+            "{extra}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn jwks_key_whose_alg_contradicts_its_type_is_not_used() {
+    for alg in ["RS256", "ES384", "unknown"] {
+        let issuer = Issuer::start_with_jwk_alg(alg).await;
+        let mw = BearerMiddleware::new(issuer.validator());
+        let result = run(&mw, &issuer.sign(&claims("alice", json!({})))).await;
+        assert!(result.is_err(), "P-256 key published as {alg} was used");
     }
 }
 

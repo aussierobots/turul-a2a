@@ -78,6 +78,22 @@ A2aServer::builder()
     .build()?;
 ```
 
+`JwtValidator` comes from `turul-jwt-validator` 0.4; your own requirement on
+that crate must match.
+
+### Crypto backend
+
+This crate uses `jsonwebtoken`'s `aws_lc_rs` backend. If another dependency
+also enables `rust_crypto`, `jsonwebtoken` cannot choose between them and the
+first token validation panics. Install one at startup, using the same
+`jsonwebtoken` major version as `turul-jwt-validator` (12):
+
+```rust
+jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER
+    .install_default()
+    .expect("no other provider installed yet");
+```
+
 JWKS is fetched and cached by `JwtValidator`. The middleware extracts
 the principal from the configured claim (default `sub`) and rejects
 empty/whitespace values.

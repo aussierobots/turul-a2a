@@ -15,8 +15,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a = "0.2"
-//! turul-a2a-auth = "0.2"
+//! turul-a2a = "0.3"
+//! turul-a2a-auth = "0.3"
 //! ```
 //!
 //! ```rust,no_run

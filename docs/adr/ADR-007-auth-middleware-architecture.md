@@ -77,11 +77,13 @@ Authentication state is a type-level distinction, not a magic string comparison.
 
 When all children fail: Internal short-circuits (fatal), then Forbidden(403) > HttpChallenge(401+WWW-Authenticate) > Unauthenticated(401). Ties broken by registration order. Exactly one error is selected; its kind alone determines the single `WWW-Authenticate` challenge, built at the transport boundary (ADR-016). Child challenges are never merged.
 
-### 5. Local JWT Validator
+### 5. JWT Validator
 
-Originally a local workspace crate; now consumed as the published `turul-jwt-validator` crate. Design sourced from `turul-mcp-oauth::jwt` (read-only reference). Supports RS256+ES256, JWKS caching, kid-miss refetch. Minimum version 0.3.5: a token with no `aud` claim, or no `iss` claim when an issuer is configured, is rejected (`BearerMiddleware` answers 401 `invalid_token`); earlier versions accepted it. No cross-repo dependencies or changes.
+Originally a local workspace crate; now consumed as the published `turul-jwt-validator` crate. Design sourced from `turul-mcp-oauth::jwt` (read-only reference). Accepts RS256 and ES256 by default (`with_algorithms` selects others), JWKS caching, kid-miss refetch. Minimum version 0.4: a token with no `aud` claim, or no `iss` claim when an issuer is configured, is rejected (`BearerMiddleware` answers 401 `invalid_token`); versions before 0.3.5 accepted it. Tokens with an unknown or malformed `crit`, or with `b64: false`, are also rejected (RFC 7515 §4.1.11), and JWKS keys whose `alg` is unsupported or contradicts `kty`/`crv` are skipped. `BearerMiddleware::new` takes `Arc<JwtValidator>`, so the validator is a public dependency: a breaking validator release is a breaking `turul-a2a-auth` release.
 
-**Provenance note:** This crate's design originates from `turul-mcp-framework/crates/turul-mcp-oauth/src/jwt.rs`. Future extraction to a shared crate used by both MCP and A2A is a separate follow-up ADR.
+`turul-a2a-auth` uses the validator's default `aws_lc_rs` backend. `jsonwebtoken` selects a backend by itself only when exactly one is enabled; an application whose graph also enables `rust_crypto` must install a `CryptoProvider` before the first validation, or that validation panics.
+
+**Provenance note:** This crate's design originates from `turul-mcp-framework/crates/turul-mcp-oauth/src/jwt.rs`. It is now the published crate that both frameworks depend on.
 
 ### 6. AWS Lambda Deployment Path
 
@@ -101,10 +103,11 @@ If Lambda uses API Gateway authorizers instead of (or in addition to) applicatio
 - Existing 202 tests pass unchanged (empty middleware stack = anonymous access).
 - AgentCard always reflects actual auth configuration — scheme definitions match enforcement.
 - No transport auth leaks into the protocol error model.
-- The local JWT validator is an explicit fork boundary with documented provenance. Security patches must be applied here independently until a shared crate is extracted.
+- JWT validation is owned by the published `turul-jwt-validator` crate; its security fixes reach adopters through that crate's releases.
 
 ## Revision log
 
 - **2026-10-22** — §4: ADR-016 superseded merging `WWW-Authenticate` headers from every failing `HttpChallenge` child with precedence selection — one error is selected and the transport builds its single challenge from the selected kind. Text updated to what ships. §5: the validator is the published `turul-jwt-validator` crate, not a workspace member.
 - **2026-10-23** — Context and Consequences restated without naming a specific identity provider. No contract change.
 - **2026-11-18** — §5: `turul-jwt-validator` minimum raised to 0.3.5, which rejects tokens missing `aud` (or `iss` when an issuer is configured); `turul-a2a-auth` tests pin both cases.
+- **2026-12-29** — §5: `turul-jwt-validator` minimum raised to 0.4 (`crit`/`b64` enforcement, JWKS key consistency). Recorded that the validator is a public dependency and that enabling both crypto backends needs an installed provider. Consequences: the validator is no longer described as a local fork, and the provenance note records that it is shared.

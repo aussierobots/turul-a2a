@@ -11,7 +11,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a-client = "0.2"
+//! turul-a2a-client = "0.3"
 //! # On native targets, any async runtime; on wasm, none (see WebAssembly below).
 //! tokio = { version = "1", features = ["full"] }
 //! ```
