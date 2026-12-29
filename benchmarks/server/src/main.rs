@@ -41,7 +41,7 @@ impl AgentExecutor for Bench {
         let (what, rest) = text.split_once(' ').unwrap_or((&text, ""));
         match what {
             "echo" => {
-                if rest.is_empty() {
+                if rest == "shared" {
                     let _ = self.probed.set(ctx.task_id.clone());
                 }
                 ctx.events
