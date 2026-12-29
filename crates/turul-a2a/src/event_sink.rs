@@ -434,7 +434,7 @@ impl EventSinkInner {
                 if is_terminal || is_interrupted {
                     self.handle.fire_yielded(task);
                 }
-                self.event_broker.notify(&self.task_id).await;
+                self.event_broker.notify(&self.task_id);
                 Ok(seq)
             }
             Err(A2aStorageError::TerminalStateAlreadySet { current_state, .. }) => {
@@ -501,7 +501,7 @@ impl EventSinkInner {
             Ok(seqs) => {
                 let seq = seqs.first().copied().unwrap_or(0);
                 self.handle.record_progress();
-                self.event_broker.notify(&self.task_id).await;
+                self.event_broker.notify(&self.task_id);
                 Ok(seq)
             }
             Err(A2aStorageError::TerminalStateAlreadySet { current_state, .. }) => {
@@ -686,7 +686,7 @@ mod tests {
         let (sink, storage, handle, yielded_rx, broker) = harness().await;
 
         // Attach a broker subscriber before emitting.
-        let mut wake_rx = broker.subscribe("task-sink-1").await;
+        let mut wake_rx = broker.subscribe("task-sink-1");
 
         assert!(!sink.is_closed(), "pre-emit sink is open");
         assert!(!handle.yielded_fired(), "yielded not fired yet");
@@ -717,10 +717,9 @@ mod tests {
         );
 
         // Broker wake-up arrived after the commit.
-        tokio::time::timeout(std::time::Duration::from_millis(200), wake_rx.recv())
+        tokio::time::timeout(std::time::Duration::from_millis(200), wake_rx.changed())
             .await
-            .expect("broker notify should arrive after commit")
-            .expect("broker channel not closed");
+            .expect("broker notify should arrive after commit");
 
         // Storage confirms the persisted state.
         let persisted = storage

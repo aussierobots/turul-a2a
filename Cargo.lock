@@ -5000,6 +5000,7 @@ dependencies = [
  "aws-sdk-dynamodb",
  "axum",
  "chrono",
+ "event-listener",
  "futures",
  "http",
  "http-body-util",

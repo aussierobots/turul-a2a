@@ -18,11 +18,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::broadcast;
 use tokio_stream::wrappers::ReceiverStream;
 use turul_a2a_types::{Task, TaskState};
 
-use super::StreamEvent;
+use super::{StreamEvent, TaskEvents};
 use crate::error::A2aError;
 use crate::storage::A2aEventStore;
 
@@ -60,7 +59,7 @@ pub(crate) fn task_event_stream(
     task_id: String,
     snapshot: Task,
     sequence: u64,
-    mut wake_rx: broadcast::Receiver<()>,
+    mut events_changed: TaskEvents,
 ) -> TaskEventStream {
     let (tx, rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
 
@@ -100,8 +99,8 @@ pub(crate) fn task_event_stream(
             }
 
             tokio::select! {
-                result = wake_rx.recv() => {
-                    if let Err(broadcast::error::RecvError::Closed) = result {
+                open = events_changed.changed() => {
+                    if !open {
                         return;
                     }
                 }
@@ -122,7 +121,7 @@ mod tests {
 
     use super::*;
     use crate::storage::InMemoryA2aStorage;
-    use crate::streaming::StatusUpdatePayload;
+    use crate::streaming::{StatusUpdatePayload, TaskEventBroker};
 
     /// States after which no further event can follow on the stream:
     /// the terminal states, and INPUT_REQUIRED, which ends the turn.
@@ -164,13 +163,14 @@ mod tests {
     }
 
     /// Open a stream over `store` with a snapshot in `state`. The
-    /// returned sender keeps the wake-up channel alive, as a running
+    /// returned broker keeps the wake-up channel alive, as a running
     /// server does.
     fn open(
         store: &InMemoryA2aStorage,
         state: TaskState,
-    ) -> (TaskEventStream, broadcast::Sender<()>) {
-        let (wake_tx, wake_rx) = broadcast::channel(4);
+    ) -> (TaskEventStream, TaskEventBroker) {
+        let broker = TaskEventBroker::new();
+        let wake_rx = broker.subscribe("t");
         let snapshot = Task::new("t", TaskStatus::new(state)).with_context_id("c");
         let stream = task_event_stream(
             Arc::new(store.clone()),
@@ -180,7 +180,7 @@ mod tests {
             0,
             wake_rx,
         );
-        (stream, wake_tx)
+        (stream, broker)
     }
 
     /// The state the next item carries, or `None` once the stream ended.

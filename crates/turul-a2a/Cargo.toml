@@ -56,6 +56,7 @@ axum = { workspace = true }
 tower = { workspace = true }
 http = { workspace = true }
 futures = { workspace = true }
+event-listener = { workspace = true }
 tokio-stream = { workspace = true }
 tokio-util = { workspace = true }
 sqlx = { workspace = true, optional = true }

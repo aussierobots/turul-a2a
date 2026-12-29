@@ -428,7 +428,7 @@ async fn e2e_subscribe_live_task() {
         )
         .await
         .unwrap();
-    st.event_broker.notify("sub-e2e-1").await;
+    st.event_broker.notify("sub-e2e-1");
 
     let events = common::read_sse(resp.into_body(), Duration::from_secs(5))
         .await

@@ -599,7 +599,7 @@ pub(crate) async fn open_send_stream(
         .ok_or_else(|| A2aError::TaskNotFound {
             task_id: target.task_id.clone(),
         })?;
-    let wake_rx = state.event_broker.subscribe(&target.task_id).await;
+    let wake_rx = state.event_broker.subscribe(&target.task_id);
 
     // Streaming does not block on the executor's yielded receiver;
     // subscribers observe its events through the durable store.
@@ -682,7 +682,7 @@ pub(crate) async fn open_subscribe_stream(
             message: format!("Task {task_id} is already in terminal state {s:?}"),
         });
     }
-    let wake_rx = state.event_broker.subscribe(task_id).await;
+    let wake_rx = state.event_broker.subscribe(task_id);
 
     Ok(task_event_stream(
         state.event_store,
@@ -1073,7 +1073,7 @@ pub(crate) async fn start_task_turn(
             )
             .await
             .map_err(A2aError::from)?;
-        state.event_broker.notify(&target.task_id).await;
+        state.event_broker.notify(&target.task_id);
     }
 
     // The lease is written before WORKING so no reaper ever sees the
@@ -1104,7 +1104,7 @@ pub(crate) async fn start_task_turn(
         )
         .await
         .map_err(A2aError::from)?;
-    state.event_broker.notify(&target.task_id).await;
+    state.event_broker.notify(&target.task_id);
     Ok(())
 }
 
@@ -1617,7 +1617,7 @@ async fn await_yielded_with_two_deadlines(
             // Another writer (the executor's own sink, or a CancelTask
             // on any instance) committed a terminal first. Return the
             // actually-persisted terminal.
-            state.event_broker.notify(task_id).await;
+            state.event_broker.notify(task_id);
             let persisted = state
                 .task_storage
                 .get_task(tenant, task_id, owner, None)
@@ -1771,7 +1771,7 @@ pub async fn commit_framework_terminal(
             vec![(seq, event)],
         );
     }
-    state.event_broker.notify(task_id).await;
+    state.event_broker.notify(task_id);
     Ok((task, seqs))
 }
 
@@ -1913,7 +1913,7 @@ async fn cancel_grace_then_commit(
                 {
                     // Cooperative terminal (or another path) resolved
                     // the cancel during grace. Return persisted state.
-                    state.event_broker.notify(task_id).await;
+                    state.event_broker.notify(task_id);
                     return Ok(Json(serde_json::to_value(&current).unwrap_or_default()));
                 }
             }
@@ -1961,7 +1961,7 @@ async fn cancel_grace_then_commit(
                 .ok_or_else(|| A2aError::TaskNotFound {
                     task_id: task_id.to_string(),
                 })?;
-            state.event_broker.notify(task_id).await;
+            state.event_broker.notify(task_id);
             Ok(Json(serde_json::to_value(&persisted).unwrap_or_default()))
         }
         Err(A2aStorageError::TaskNotFound(id)) => Err(A2aError::TaskNotFound { task_id: id }),
