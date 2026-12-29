@@ -44,6 +44,6 @@ A server can be given only some shapes: `LABEL=BINARY@stream,subscribe`. The axu
 
 `summary.py` stops if a run was refused or missing.
 
-`SERVER_CPUS`, `LOAD_CPUS`, `REPEATS` and `RATES` change the defaults. Nothing else may run on the machine meanwhile.
+`SERVER_CPUS`, `LOAD_CPUS`, `REPEATS` and `RATES` change the defaults, and `A2A_LOAD_MEASURED_SECS` the eight measured seconds. Nothing else may run on the machine meanwhile.
 
 The workspace checks do not cover `load/`: run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` with `--manifest-path benchmarks/load/Cargo.toml`.

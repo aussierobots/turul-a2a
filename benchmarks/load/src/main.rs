@@ -13,6 +13,7 @@ mod check;
 use std::collections::VecDeque;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,7 +35,16 @@ const CONNECTIONS: usize = 64;
 const PROBE_CONNECTIONS: usize = 4;
 const PROBE_RATE: u32 = 500;
 const WARM_UP: Duration = Duration::from_secs(2);
-const MEASURED: Duration = Duration::from_secs(8);
+/// Eight seconds, or `A2A_LOAD_MEASURED_SECS`, which changes how much the server's store holds at a given
+/// rate. `subscribe` is timed for eight seconds of ticks and needs the default.
+static MEASURED: LazyLock<Duration> = LazyLock::new(|| {
+    Duration::from_secs(
+        std::env::var("A2A_LOAD_MEASURED_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8),
+    )
+});
 /// An operation that takes longer is an error, so a server that hangs ends the run.
 const LIMIT: Duration = Duration::from_secs(10);
 /// Events of the task that `subscribe` follows. The server waits two seconds and then commits one every 10 ms, so the last
@@ -339,7 +349,7 @@ async fn offer(
     shared: Arc<str>,
     start: Instant,
 ) -> Outcome<Offered> {
-    let ops = usize::try_from(u64::from(rate) * (WARM_UP + MEASURED).as_secs()).map_err(text)?;
+    let ops = usize::try_from(u64::from(rate) * (WARM_UP + *MEASURED).as_secs()).map_err(text)?;
     let due = move |op: usize| start + Duration::from_secs_f64(op as f64 / f64::from(rate));
     let permits = Arc::new(Semaphore::new(0));
     let next = Arc::new(AtomicUsize::new(0));
@@ -360,7 +370,7 @@ async fn offer(
             let (addr, shared) = (addr.to_owned(), Arc::clone(&shared));
             let (permits, next) = (Arc::clone(&permits), Arc::clone(&next));
             tokio::spawn(async move {
-                let measured = start + WARM_UP..start + WARM_UP + MEASURED;
+                let measured = start + WARM_UP..start + WARM_UP + *MEASURED;
                 let mut mine = Offered::default();
                 loop {
                     permits.acquire().await.map_err(text)?.forget();
@@ -415,7 +425,7 @@ async fn open(addr: &str, connections: usize) -> Outcome<Vec<Connection>> {
 async fn watch(pid: u32, start: Instant) -> Outcome<(u64, u64)> {
     tokio::time::sleep_until((start + WARM_UP).into()).await;
     let (before, _) = server_usage(pid)?;
-    tokio::time::sleep_until((start + WARM_UP + MEASURED).into()).await;
+    tokio::time::sleep_until((start + WARM_UP + *MEASURED).into()).await;
     let (after, peak_kib) = server_usage(pid)?;
     Ok((after - before, peak_kib))
 }
@@ -438,7 +448,7 @@ async fn subscribe(addr: &str, start: Instant) -> Outcome<Offered> {
         .map(|_| {
             let (addr, path) = (addr.to_owned(), format!("/tasks/{id}:subscribe"));
             tokio::spawn(async move {
-                let measured = start + WARM_UP..start + WARM_UP + MEASURED;
+                let measured = start + WARM_UP..start + WARM_UP + *MEASURED;
                 let mut connection = Connection::open(&addr).await?;
                 let mut events = Events::new(connection.send(Method::GET, &path, None).await?);
                 let first = events.next().await?.ok_or("no first event")?;
