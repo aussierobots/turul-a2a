@@ -6,6 +6,7 @@
 //! - `tick N` waits two seconds, emits an artifact every 10 ms, N in all, each with its number and the time, and completes.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use turul_rt::net::Net;
 
 use async_trait::async_trait;
 use turul_a2a::prelude::*;
@@ -88,13 +89,11 @@ impl AgentExecutor for Bench {
 
 #[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let server = A2aServer::builder()
+    let listener = Net::current()?.bind(([127, 0, 0, 1], 0).into()).await?;
+    let mut server = A2aServer::builder()
         .executor(Bench)
-        .bind(([127, 0, 0, 1], 0))
         .build()?
-        .bind()
-        .await?;
+        .serve(listener)?;
     println!("listening {}", server.local_addr());
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }

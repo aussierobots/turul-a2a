@@ -57,7 +57,7 @@ pub struct RuntimeConfig {
     pub timeout_abort_grace: Duration,
     /// Longest the cancel handler waits for the executor to commit its own terminal before it commits CANCELED itself. Default 5 seconds.
     pub cancel_handler_grace: Duration,
-    /// The class executors run in unless [`AgentExecutor::task_class`](crate::executor::AgentExecutor::task_class) says otherwise: `User` (the default) or `Cpu`.
+    /// The class executors run in unless [`AgentExecutor::task_class`] says otherwise: `User` (the default) or `Cpu`.
     pub executor_class: turul_rt_core::TaskClass,
     /// How often the cancel handler, and a blocking send whose executor was cancelled, re-read the task while waiting for a terminal. Default 100 milliseconds.
     pub cancel_handler_poll_interval: Duration,
@@ -136,7 +136,7 @@ pub struct RuntimeConfig {
     ///
     /// `true` (default) — the runtime keeps the process alive after
     /// the HTTP response returns so spawned executors run to
-    /// completion. Every long-lived host (`A2aServer::run`, ECS,
+    /// completion. Every long-lived host (`A2aServer::serve`, ECS,
     /// Fargate, AppRunner, Kubernetes, bare VM) sets this.
     ///
     /// `false` — the runtime cannot guarantee post-return execution;
@@ -225,7 +225,6 @@ pub struct A2aServerBuilder {
     cancellation_supervisor: Option<Arc<dyn crate::storage::A2aCancellationSupervisor>>,
     push_delivery_store: Option<Arc<dyn crate::push::A2aPushDeliveryStore>>,
     push_transport: Option<crate::push::PushTransport>,
-    bind_addr: SocketAddr,
     middleware: Vec<Arc<dyn A2aMiddleware>>,
     runtime_config: RuntimeConfig,
     outbound_url_validator: Option<crate::push::ssrf::OutboundUrlValidator>,
@@ -247,7 +246,6 @@ impl A2aServerBuilder {
             cancellation_supervisor: None,
             push_delivery_store: None,
             push_transport: None,
-            bind_addr: ([0, 0, 0, 0], 3000).into(),
             middleware: vec![],
             runtime_config: RuntimeConfig::default(),
             outbound_url_validator: None,
@@ -272,7 +270,7 @@ impl A2aServerBuilder {
         self
     }
 
-    /// Settings of the HTTP server that [`A2aServer::serve`] and [`A2aServer::run`] start.
+    /// Settings of the HTTP server that [`A2aServer::serve`] starts.
     pub fn http_config(mut self, config: turul_http::hyper::Config) -> Self {
         self.http_config = Some(config);
         self
@@ -378,7 +376,7 @@ impl A2aServerBuilder {
     }
 
     /// The class executors run in unless
-    /// [`AgentExecutor::task_class`](crate::executor::AgentExecutor::task_class) answers for
+    /// [`AgentExecutor::task_class`] answers for
     /// the message: `User` (the default) or `Cpu`. `build()` refuses any other.
     pub fn executor_class(mut self, class: turul_rt_core::TaskClass) -> Self {
         self.runtime_config.executor_class = class;
@@ -673,12 +671,6 @@ impl A2aServerBuilder {
         self
     }
 
-    /// Sets the address `run` and `bind` listen on. Defaults to `0.0.0.0:3000`.
-    pub fn bind(mut self, addr: impl Into<SocketAddr>) -> Self {
-        self.bind_addr = addr.into();
-        self
-    }
-
     /// Add auth middleware. Multiple calls stack (AND semantics).
     /// Use `AnyOfMiddleware` for OR semantics.
     pub fn middleware(mut self, mw: Arc<dyn A2aMiddleware>) -> Self {
@@ -941,7 +933,6 @@ impl A2aServerBuilder {
             state,
             scope: Arc::new(scope),
             merged_security: merged,
-            bind_addr: self.bind_addr,
             routes: self.routes,
             max_request_bytes: self.max_request_bytes,
             http_config,
@@ -1260,7 +1251,6 @@ pub struct A2aServer {
     http_config: turul_http::hyper::Config,
     shutdown_grace: Duration,
     merged_security: SecurityContribution,
-    bind_addr: SocketAddr,
 }
 
 impl A2aServer {
@@ -1351,68 +1341,6 @@ impl A2aServer {
             security: self.merged_security.clone(),
         });
         (state, true)
-    }
-
-    /// Bind the configured address without serving yet.
-    ///
-    /// The returned [`BoundA2aServer`] holds the listening socket, so
-    /// [`BoundA2aServer::local_addr`] reports the address actually bound —
-    /// including the OS-assigned port when the builder was given port 0 —
-    /// before any request is served. Connections that arrive between
-    /// `bind` and [`BoundA2aServer::run`] wait in the listen backlog.
-    ///
-    /// # Errors
-    ///
-    /// Returns `A2aError::Internal` when the address cannot be bound.
-    pub async fn bind(self) -> Result<BoundA2aServer, A2aError> {
-        let bind_error = |e: std::io::Error| A2aError::Internal(format!("Failed to bind: {e}"));
-        let listener = turul_rt::net::Net::current()
-            .map_err(bind_error)?
-            .bind(self.bind_addr)
-            .await
-            .map_err(bind_error)?;
-        let local_addr = listener.local_addr().map_err(bind_error)?;
-        tracing::info!("A2A server listening on {}", local_addr);
-        Ok(BoundA2aServer {
-            server: self,
-            listener,
-            local_addr,
-        })
-    }
-
-    /// Bind the configured address and serve until the server exits.
-    ///
-    /// # Errors
-    ///
-    /// Returns `A2aError::Internal` when the address cannot be bound or serving
-    /// fails.
-    pub async fn run(self) -> Result<(), A2aError> {
-        self.bind().await?.run().await
-    }
-}
-
-/// An [`A2aServer`] that holds its listening socket but is not serving
-/// yet, returned by [`A2aServer::bind`].
-pub struct BoundA2aServer {
-    server: A2aServer,
-    listener: turul_rt::net::TcpListener,
-    local_addr: SocketAddr,
-}
-
-impl BoundA2aServer {
-    /// The address the listening socket is bound to.
-    pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
-    }
-
-    /// Serve on the bound socket until the server exits.
-    ///
-    /// # Errors
-    ///
-    /// Returns `A2aError::Internal` when serving fails.
-    pub async fn run(self) -> Result<(), A2aError> {
-        let error = self.server.serve(self.listener)?.failed().await;
-        Err(A2aError::Internal(format!("Server error: {error}")))
     }
 }
 
@@ -1555,7 +1483,6 @@ mod tests {
         let server = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage)
-            .bind(([127, 0, 0, 1], 8080))
             .build()
             .unwrap();
         let _ = server.handler();

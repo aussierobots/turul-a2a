@@ -102,14 +102,19 @@ async fn start_server(executor: impl AgentExecutor + 'static) -> String {
     let server = turul_a2a::server::A2aServer::builder()
         .executor(executor)
         .storage(storage)
-        .bind(([127, 0, 0, 1], 0u16))
         .build()
         .unwrap();
 
-    let bound = server.bind().await.unwrap();
-    let addr = bound.local_addr();
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind");
+    let server = server.serve(listener).expect("serve");
+    let addr = server.local_addr();
     tokio::spawn(async move {
-        bound.run().await.unwrap();
+        let mut server = server;
+        panic!("the server stopped: {}", server.failed().await);
     });
 
     let url = format!("http://{addr}");
@@ -151,14 +156,19 @@ async fn start_server_with_api_key(
         .executor(executor)
         .storage(storage)
         .middleware(Arc::new(auth))
-        .bind(([127, 0, 0, 1], 0u16))
         .build()
         .unwrap();
 
-    let bound = server.bind().await.unwrap();
-    let addr = bound.local_addr();
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind");
+    let server = server.serve(listener).expect("serve");
+    let addr = server.local_addr();
     tokio::spawn(async move {
-        bound.run().await.unwrap();
+        let mut server = server;
+        panic!("the server stopped: {}", server.failed().await);
     });
 
     let url = format!("http://{addr}");
@@ -612,21 +622,26 @@ impl AgentExecutor for IgnoresCancelExecutor {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_task_over_http_aborts_executor_ignoring_token() {
     let (probe_tx, probe_rx) = tokio::sync::oneshot::channel::<()>();
-    let bound = turul_a2a::server::A2aServer::builder()
+    let server = turul_a2a::server::A2aServer::builder()
         .executor(IgnoresCancelExecutor {
             probe: std::sync::Mutex::new(Some(probe_rx)),
         })
         .storage(InMemoryA2aStorage::new())
         .cancel_handler_grace(Duration::from_millis(300))
         .cancel_abort_grace(Duration::from_millis(300))
-        .bind(([127, 0, 0, 1], 0u16))
         .build()
-        .unwrap()
-        .bind()
-        .await
         .unwrap();
-    let base = format!("http://{}", bound.local_addr());
-    let serving = tokio::spawn(bound.run());
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind");
+    let server = server.serve(listener).expect("serve");
+    let base = format!("http://{}", server.local_addr());
+    let serving = tokio::spawn(async move {
+        let mut server = server;
+        server.failed().await
+    });
     common::wait_http_ready(&base).await;
 
     let http = reqwest::Client::new();

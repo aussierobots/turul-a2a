@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use turul_rt::RuntimeHandle;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
@@ -61,7 +62,10 @@ impl AgentExecutor for CallbackExecutor {
         };
 
         if self.delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+            let runtime = RuntimeHandle::current();
+            runtime
+                .sleep_until(runtime.now() + Duration::from_millis(self.delay_ms))
+                .await;
         }
         if ctx.cancellation.is_cancelled() {
             ctx.events

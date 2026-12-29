@@ -147,7 +147,6 @@ async fn grpc_send_refuses_unsupported_part_media_type() {
     let grpc = A2aServer::builder()
         .executor(ImageAgent)
         .storage(InMemoryA2aStorage::new())
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .unwrap()
         .grpc_router()

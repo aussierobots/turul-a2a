@@ -34,12 +34,15 @@ Proto-first: types are generated from the normative `proto/a2a.proto` (package `
 [dependencies]
 turul-a2a = "0.3"
 turul-a2a-client = "0.3"
-tokio = { version = "1", features = ["full"] }
+turul-a2a-proto = "0.3"
+turul-rt = { version = "0.0.1", features = ["native"] }
+turul-http = { version = "0.0.1", features = ["hyper"] } # the client's connector
+async-trait = "0.1"
 ```
 
-The server and the client run inside a `turul-rt` runtime: add `turul-rt` with its `tokio` feature. The client also
-needs `turul-http` (feature `hyper`); see the
-[client README](crates/turul-a2a-client/README.md).
+The server and the client run inside a [`turul-rt`](https://github.com/aussierobots/turul-rt)
+runtime, native or Tokio (feature `tokio`, `#[turul_rt::main(backend = "tokio")]`). SQL and
+DynamoDB storage, gRPC, Lambda and bearer authentication need the Tokio backend.
 
 ```bash
 cargo run -p echo-agent     # runs on :3000
@@ -74,10 +77,11 @@ impl AgentExecutor for MyAgent {
     }
 }
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    A2aServer::builder().executor(MyAgent).bind(([0, 0, 0, 0], 3000)).build()?.run().await?;
-    Ok(())
+    let listener = turul_rt::net::Net::current()?.bind(([0, 0, 0, 0], 3000).into()).await?;
+    let mut server = A2aServer::builder().executor(MyAgent).build()?.serve(listener)?;
+    Err(server.failed().await.into())
 }
 ```
 
@@ -102,6 +106,23 @@ let reply = client.send_message(MessageBuilder::new().text("hello")).await?;
 ```
 
 See [`crates/turul-a2a-client/README.md`](crates/turul-a2a-client/README.md) for HTTPS, timeouts, streaming, push config, tenant routing and WebAssembly ([ADR-033](docs/adr/ADR-033-client-wasm32.md)).
+
+## Moving from 0.2
+
+| 0.2 | 0.3 |
+|---|---|
+| `#[tokio::main]` | `#[turul_rt::main]` (native) or `#[turul_rt::main(backend = "tokio")]`; `build()` needs a current `turul-rt` runtime |
+| `.bind(addr)` on the builder, `server.run().await` | bind a listener, then `server.serve(listener)`; await `failed()` |
+| `into_router()` and your own `axum` routes | `A2aServerBuilder::route(path, handler)` for your routes; `A2aServer::handler()` is a `turul_http::Handler` to wrap or host |
+| `into_tonic_router()` | `grpc_router()?`, on the Tokio backend |
+| no shutdown | `RunningA2aServer::shutdown().await` |
+| `A2aClient::new(url)`, `discover(url)` | also take an `Arc<dyn HttpClient>`; see the [client README](crates/turul-a2a-client/README.md) |
+| `push_delivery_store(store)` | `push_delivery_store(store, PushTransport::new(connector, tls_config)?)` |
+
+`A2aServer::serve` returns at once; keep the returned value, because dropping it stops the
+server. Handling signals is the application's: [`echo-agent`](examples/echo-agent/src/main.rs)
+shuts down on Ctrl-C and SIGTERM and adds a `/health` route. The
+[CHANGELOG](CHANGELOG.md) lists every breaking change.
 
 ## Storage
 

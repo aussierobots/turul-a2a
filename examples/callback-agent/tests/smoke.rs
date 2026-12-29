@@ -68,14 +68,15 @@ async fn terminal_fires_webhook_and_token_is_validated() {
         .storage(storage.clone())
         .push_delivery_store(storage, push_transport())
         .allow_insecure_push_urls(true)
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build agent server");
-    let bound = server.bind().await.expect("bind ephemeral port");
-    let agent_port = bound.local_addr().port();
-    let agent_handle = tokio::spawn(async move {
-        let _ = bound.run().await;
-    });
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let agent_handle = server.serve(listener).expect("serve");
+    let agent_port = agent_handle.local_addr().port();
 
     let client = A2aClient::new(format!("http://127.0.0.1:{agent_port}"), http());
 
@@ -193,7 +194,6 @@ async fn terminal_fires_webhook_and_token_is_validated() {
         "rejection should be tagged so tests can distinguish it from real deliveries"
     );
 
-    agent_handle.abort();
+    drop(agent_handle);
     drop(receiver);
-    let _ = agent_handle.await;
 }

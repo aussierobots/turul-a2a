@@ -7,6 +7,23 @@ Provides the server side of the
 trait, HTTP + JSON-RPC transports, Server-Sent Events streaming, and a
 storage abstraction with four parity-proven backends.
 
+## Serving
+
+`A2aServer::serve(listener)` takes a `turul-rt` listener or a `turul_http` TLS listener and
+returns a `RunningA2aServer`; dropping it stops the server, `shutdown()` drains it first.
+`A2aServer::handler()` gives the same server as a `turul_http::Handler` for an application that
+runs its own; stop that one with `A2aServer::shutdown(grace)`.
+
+On the native backend the server splits work by class. Reads, cancels and subscriptions are
+`Control`; executors are `User`, or `Cpu` through `A2aServerBuilder::executor_class` or
+`AgentExecutor::task_class`. Give a class threads of its own to keep it from waiting:
+
+```rust,ignore
+#[turul_rt::main(control_workers = 1, compute_workers = 4)]
+```
+
+The Tokio backend accepts classes and schedules them all alike.
+
 ## Feature flags
 
 | Flag         | Purpose                                                          |

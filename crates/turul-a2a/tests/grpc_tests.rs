@@ -174,10 +174,7 @@ impl Harness {
 
         let mut builder = A2aServer::builder()
             .executor(executor)
-            .storage(InMemoryA2aStorage::new())
-            // bind here is ignored because we serve on our own listener;
-            // we still have to provide something to pass build validation.
-            .bind(([127, 0, 0, 1], 0));
+            .storage(InMemoryA2aStorage::new());
         for mw in middleware {
             builder = builder.middleware(mw);
         }

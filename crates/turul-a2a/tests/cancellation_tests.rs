@@ -1788,19 +1788,24 @@ async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commi
 async fn served_poller_aborts_at_the_abort_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
-    let bound = turul_a2a::server::A2aServer::builder()
+    let server = turul_a2a::server::A2aServer::builder()
         .executor(executor)
         .storage(storage.clone())
         .cross_instance_cancel_poll_interval(Duration::from_millis(50))
         .cancel_abort_grace(Duration::from_millis(300))
-        .bind(([127, 0, 0, 1], 0u16))
         .build()
-        .unwrap()
-        .bind()
-        .await
         .unwrap();
-    let base = format!("http://{}", bound.local_addr());
-    let serving = tokio::spawn(bound.run());
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind");
+    let server = server.serve(listener).expect("serve");
+    let base = format!("http://{}", server.local_addr());
+    let serving = tokio::spawn(async move {
+        let mut server = server;
+        server.failed().await
+    });
     common::wait_http_ready(&base).await;
 
     let sent: serde_json::Value = reqwest::Client::new()

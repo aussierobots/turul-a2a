@@ -15,13 +15,14 @@ use tokio::sync::mpsc;
 use turul_a2a::A2aServer;
 use turul_a2a::push::PushTransport;
 use turul_a2a::storage::InMemoryA2aStorage;
+use turul_rt::RuntimeHandle;
 use turul_rt::net::Net;
 
 const AGENT_PORT: u16 = 3003;
 const WEBHOOK_PORT: u16 = 3004;
 const DEMO_TOKEN: &str = "demo-secret-change-me";
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -34,7 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _webhook = spawn_webhook_receiver(webhook_listener, tx, DEMO_TOKEN)?;
 
     // Print received webhooks to stdout as they arrive.
-    tokio::spawn(async move {
+    RuntimeHandle::current().spawn(async move {
         while let Some(call) = rx.recv().await {
             println!(
                 "\n[webhook] token-header={:?} sequence={:?} body={}",
@@ -56,8 +57,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .storage(storage.clone())
         .push_delivery_store(storage, push_transport()?)
         .allow_insecure_push_urls(true) // localhost demo; NEVER in production
-        .bind(([0, 0, 0, 0], AGENT_PORT))
         .build()?;
+    let listener = Net::current()?
+        .bind(([0, 0, 0, 0], AGENT_PORT).into())
+        .await?;
+    let mut server = server.serve(listener)?;
 
     println!("Callback Agent listening on http://0.0.0.0:{AGENT_PORT}");
     println!("Webhook receiver on http://127.0.0.1:{WEBHOOK_PORT}/webhook");
@@ -83,8 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
          X-Turul-Push-Token header doesn't match '{DEMO_TOKEN}'."
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 /// Posts from this runtime, trusting what the operating system trusts.

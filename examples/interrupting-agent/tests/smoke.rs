@@ -31,18 +31,19 @@ fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
     Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+#[turul_rt::test(runtime = turul_rt_native::Runtime)]
 async fn input_required_then_continuation_with_same_task_id() {
     let server = A2aServer::builder()
         .executor(FlightBookingExecutor)
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build server");
-    let bound = server.bind().await.expect("bind ephemeral port");
-    let port = bound.local_addr().port();
-    let server_handle = tokio::spawn(async move {
-        let _ = bound.run().await;
-    });
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let server_handle = server.serve(listener).expect("serve");
+    let port = server_handle.local_addr().port();
 
     let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
@@ -51,7 +52,8 @@ async fn input_required_then_continuation_with_same_task_id() {
     let req1 = MessageBuilder::new()
         .text("I want to book a flight")
         .build();
-    let task1 = tokio::time::timeout(Duration::from_secs(5), client.send_message(req1))
+    let task1 = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), client.send_message(req1))
         .await
         .expect("turn1 in time")
         .expect("turn1 ok")
@@ -92,7 +94,8 @@ async fn input_required_then_continuation_with_same_task_id() {
         .task_id(&task_id)
         .context_id(&context_id)
         .build();
-    let task2 = tokio::time::timeout(Duration::from_secs(5), client.send_message(req2))
+    let task2 = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), client.send_message(req2))
         .await
         .expect("turn2 in time")
         .expect("turn2 ok")
@@ -145,5 +148,5 @@ async fn input_required_then_continuation_with_same_task_id() {
         "booking artifact should also contain the original request from history; got: {body}"
     );
 
-    server_handle.abort();
+    drop(server_handle);
 }

@@ -267,7 +267,6 @@ async fn harness() -> Harness {
     let server = A2aServer::builder()
         .executor(ScriptAgent { gate: gate.clone() })
         .storage(storage.clone())
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("server build");
     #[cfg(feature = "grpc")]

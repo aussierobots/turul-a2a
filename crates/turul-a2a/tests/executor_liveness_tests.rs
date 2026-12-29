@@ -1002,18 +1002,23 @@ async fn peer_never_reaps_a_live_executor_and_fails_a_dead_instances_task() {
     let task_id = started.await.expect("executor started on A");
 
     let (b_executor, _unused) = Forever::new();
-    let bound = A2aServer::builder()
+    let server = A2aServer::builder()
         .executor(b_executor)
         .storage(storage.clone())
         .executor_lease(ttl)
-        .bind(([127, 0, 0, 1], 0u16))
         .build()
-        .unwrap()
-        .bind()
-        .await
         .unwrap();
-    let base = format!("http://{}", bound.local_addr());
-    let serving = tokio::spawn(bound.run());
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind");
+    let server = server.serve(listener).expect("serve");
+    let base = format!("http://{}", server.local_addr());
+    let serving = tokio::spawn(async move {
+        let mut server = server;
+        server.failed().await
+    });
     common::wait_http_ready(&base).await;
 
     let http = reqwest::Client::new();

@@ -9,15 +9,17 @@
 
 use conversation_agent::ConversationExecutor;
 use turul_a2a::A2aServer;
+use turul_rt::net::Net;
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let server = A2aServer::builder()
         .executor(ConversationExecutor)
-        .bind(([0, 0, 0, 0], 3007))
         .build()?;
+    let listener = Net::current()?.bind(([0, 0, 0, 0], 3007).into()).await?;
+    let mut server = server.serve(listener)?;
 
     println!("Conversation Agent listening on http://0.0.0.0:3007");
     println!("Agent card: http://localhost:3007/.well-known/agent-card.json");
@@ -36,6 +38,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"u2\",\"role\":\"ROLE_USER\",\"contextId\":\"<ctx>\",\"referenceTaskIds\":[\"<task1.id>\"],\"parts\":[{{\"text\":\"make it red\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }

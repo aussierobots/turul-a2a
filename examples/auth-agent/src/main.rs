@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use turul_rt::net::Net;
 
 use turul_a2a::A2aServer;
 use turul_a2a::card_builder::{AgentCardBuilder, AgentSkillBuilder};
@@ -79,15 +80,16 @@ fn server() -> Result<A2aServer, A2aError> {
     A2aServer::builder()
         .executor(AuthEchoExecutor)
         .middleware(Arc::new(api_key_auth))
-        .bind(([0, 0, 0, 0], 3001))
         .build()
 }
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let server = server()?;
+    let listener = Net::current()?.bind(([0, 0, 0, 0], 3001).into()).await?;
+    let mut server = server.serve(listener)?;
 
     println!("Auth Echo Agent listening on http://0.0.0.0:3001");
     println!("Agent card: http://localhost:3001/.well-known/agent-card.json");
@@ -109,8 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"hello\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 /// In-process tests: the same server `main` runs (API-key middleware
@@ -153,19 +154,19 @@ mod tests {
         req.body(Body::from(body.to_string())).unwrap()
     }
 
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn send_without_api_key_is_unauthorized() {
         let (status, _) = call(send(None)).await;
         assert_eq!(status, 401);
     }
 
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn send_with_unknown_api_key_is_unauthorized() {
         let (status, _) = call(send(Some("not-a-demo-key"))).await;
         assert_eq!(status, 401);
     }
 
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn send_with_api_key_runs_as_the_key_owner() {
         let (status, resp) = call(send(Some("demo-key-alice"))).await;
         assert_eq!(status, 200);
@@ -178,7 +179,7 @@ mod tests {
 
     /// The public card is served without credentials and advertises the
     /// middleware's API-key scheme.
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn agent_card_is_public_and_advertises_api_key_scheme() {
         let (status, card) = call(
             Request::get("/.well-known/agent-card.json")

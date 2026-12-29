@@ -479,7 +479,6 @@ mod grpc {
         let router = A2aServer::builder()
             .executor(agent)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
             .grpc_router()

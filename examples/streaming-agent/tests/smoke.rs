@@ -31,27 +31,26 @@ fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
     Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+#[turul_rt::test(runtime = turul_rt_native::Runtime)]
 async fn streaming_agent_emits_chunks_then_completes() {
     let server = A2aServer::builder()
         .executor(StreamingExecutor { delay_ms: 0 })
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build server");
-    let bound = server.bind().await.expect("bind ephemeral port");
-    let port = bound.local_addr().port();
-
-    // Keep the JoinHandle so we can abort at test end and avoid
-    // leaking a background task into the test harness.
-    let server_handle = tokio::spawn(async move {
-        let _ = bound.run().await;
-    });
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let server_handle = server.serve(listener).expect("serve");
+    let port = server_handle.local_addr().port();
 
     let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
     let request = MessageBuilder::new().text("hi").build();
     let stream_future = client.send_streaming_message(request);
-    let mut stream = tokio::time::timeout(Duration::from_secs(5), stream_future)
+    let mut stream = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), stream_future)
         .await
         .expect("connection opens promptly")
         .expect("send_streaming_message ok");
@@ -59,7 +58,8 @@ async fn streaming_agent_emits_chunks_then_completes() {
     // Read until the server ends the stream; a stream still open when
     // the wait elapses fails the test.
     let mut events = Vec::new();
-    while let Some(next) = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    while let Some(next) = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("the server closes the stream after the terminal event")
     {
@@ -125,6 +125,5 @@ async fn streaming_agent_emits_chunks_then_completes() {
 
     // Clean up the spawned server task so the test harness doesn't
     // leak a listening socket into subsequent tests.
-    server_handle.abort();
-    let _ = server_handle.await;
+    drop(server_handle);
 }

@@ -84,9 +84,6 @@ fn server() -> Result<A2aServer, A2aError> {
     A2aServer::builder()
         .executor(GrpcEchoExecutor)
         .storage(InMemoryA2aStorage::new())
-        // `bind` is unused when we construct the tonic router ourselves,
-        // but the builder requires a value to satisfy validation.
-        .bind(([127, 0, 0, 1], GRPC_PORT))
         .build()
 }
 

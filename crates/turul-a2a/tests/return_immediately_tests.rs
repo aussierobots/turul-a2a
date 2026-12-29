@@ -807,7 +807,6 @@ mod grpc_inline_push_config {
         let server = turul_a2a::server::A2aServer::builder()
             .executor(NoOpExecutor)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("build");
         let router = server.grpc_router().expect("grpc router");

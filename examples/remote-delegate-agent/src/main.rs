@@ -28,6 +28,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use turul_rt::RuntimeHandle;
 
 use async_trait::async_trait;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -184,8 +185,9 @@ impl AgentExecutor for RemoteDelegateExecutor {
 
         // The client has the same timeout; this deadline also covers the
         // whole call, whatever the client is configured with.
-        let send_result =
-            tokio::time::timeout(self.timeout, client.send_message_proto(outbound)).await;
+        let send_result = RuntimeHandle::current()
+            .timeout(self.timeout, client.send_message_proto(outbound))
+            .await;
 
         let proto_resp = match send_result {
             Ok(Ok(resp)) => resp,
@@ -386,7 +388,7 @@ impl DelegateConfig {
     }
 }
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt::init();
@@ -400,12 +402,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let executor = RemoteDelegateExecutor::build(config.clone()).await?;
     let upstream_name = executor.upstream_card.name.clone();
 
-    let server = A2aServer::builder()
+    let listener = Net::current()?.bind(([0, 0, 0, 0], port).into()).await?;
+    let mut server = A2aServer::builder()
         .executor(executor)
-        .bind(([0, 0, 0, 0], port))
         .build()?
-        .bind()
-        .await?;
+        .serve(listener)?;
 
     // The address actually bound: `A2A_PORT=0` lets the OS pick a free
     // port, and the smoke tests read it from this line.
@@ -432,8 +433,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"{{\\\"user\\\":{{\\\"name\\\":\\\"Ada\\\"}}}}\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 #[cfg(test)]

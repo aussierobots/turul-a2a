@@ -83,6 +83,7 @@ tonic-build = "0.14"
 # Internal
 # HTTP server
 futures = "0.3"
+ctrlc = { version = "3.5", features = ["termination"] }
 event-listener = "5.4"
 tokio-stream = "0.1"
 tower = "0.5"

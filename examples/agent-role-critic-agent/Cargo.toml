@@ -6,7 +6,7 @@ publish = false
 description = "Generic A2A agent demonstrating the critic / evaluator role idiom with deterministic (non-LLM) logic."
 
 [dependencies]
-turul-rt = { workspace = true, features = ["tokio"] }
+turul-rt = { workspace = true, features = ["native"] }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }

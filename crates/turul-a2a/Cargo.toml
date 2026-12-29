@@ -52,7 +52,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
-turul-rt = { workspace = true }
 turul-http = { workspace = true, features = ["hyper", "tls"] }
 turul-sse = { workspace = true, features = ["stream"] }
 tower = { workspace = true, optional = true }

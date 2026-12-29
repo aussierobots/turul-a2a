@@ -43,8 +43,10 @@
 //!     }
 //! }
 //!
-//! # async fn run() -> Result<(), A2aError> {
-//! A2aServer::builder().executor(Echo).bind(([0, 0, 0, 0], 3000)).build()?.run().await
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let listener = turul_rt::net::Net::current()?.bind(([0, 0, 0, 0], 3000).into()).await?;
+//! let mut server = A2aServer::builder().executor(Echo).build()?.serve(listener)?;
+//! Err(server.failed().await.into())
 //! # }
 //! ```
 //!
@@ -118,4 +120,4 @@ pub mod streaming;
 
 pub use http::A2aHandler;
 pub use operation::Operation;
-pub use server::{A2aServer, BoundA2aServer, RunningA2aServer};
+pub use server::{A2aServer, RunningA2aServer};

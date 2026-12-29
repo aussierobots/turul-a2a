@@ -275,7 +275,7 @@ dependencies = [
  "turul-http",
  "turul-rt",
  "turul-rt-core",
- "turul-rt-tokio",
+ "turul-rt-native",
  "uuid",
 ]
 
@@ -875,6 +875,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block2"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
+dependencies = [
+ "objc2",
+]
+
+[[package]]
 name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1048,7 +1057,7 @@ dependencies = [
  "turul-a2a-types",
  "turul-http",
  "turul-rt",
- "turul-rt-tokio",
+ "turul-rt-native",
  "uuid",
 ]
 
@@ -1174,6 +1183,17 @@ checksum = "3633a51a39c69ebbaa4feaa694bd83d241e4093901c84a0963b19d9bb3f0cf8f"
 dependencies = [
  "crypto-bigint",
  "rand_core",
+]
+
+[[package]]
+name = "ctrlc"
+version = "3.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e3856ec917bc75acd6f710368fe26b352b5d274c20642d2c0a3ee620e27f818"
+dependencies = [
+ "dispatch2",
+ "nix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1376,6 +1396,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatch2"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
+dependencies = [
+ "bitflags",
+ "block2",
+ "libc",
+ "objc2",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1444,6 +1476,8 @@ name = "echo-agent"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "ctrlc",
+ "futures",
  "serde_json",
  "tokio",
  "tracing-subscriber",
@@ -1453,7 +1487,7 @@ dependencies = [
  "turul-http",
  "turul-rt",
  "turul-rt-core",
- "turul-rt-tokio",
+ "turul-rt-native",
  "uuid",
 ]
 
@@ -2405,7 +2439,7 @@ dependencies = [
  "turul-a2a-types",
  "turul-http",
  "turul-rt",
- "turul-rt-tokio",
+ "turul-rt-native",
  "uuid",
 ]
 
@@ -3058,6 +3092,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3122,6 +3168,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
+dependencies = [
+ "objc2-encode",
+]
+
+[[package]]
 name = "objc2-core-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3129,6 +3184,12 @@ checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags",
 ]
+
+[[package]]
+name = "objc2-encode"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
 
 [[package]]
 name = "objc2-system-configuration"
@@ -3401,6 +3462,7 @@ dependencies = [
  "turul-a2a-proto",
  "turul-a2a-types",
  "turul-rt",
+ "turul-rt-native",
  "turul-rt-tokio",
  "uuid",
 ]
@@ -4372,7 +4434,7 @@ dependencies = [
  "turul-http",
  "turul-rt",
  "turul-rt-core",
- "turul-rt-tokio",
+ "turul-rt-native",
  "uuid",
 ]
 
@@ -4626,7 +4688,7 @@ dependencies = [
  "turul-a2a-types",
  "turul-http",
  "turul-rt",
- "turul-rt-tokio",
+ "turul-rt-native",
  "uuid",
 ]
 

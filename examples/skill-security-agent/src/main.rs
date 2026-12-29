@@ -17,6 +17,7 @@
 //! `examples/auth-agent` instead — it installs real middleware.
 
 use std::collections::HashMap;
+use turul_rt::net::Net;
 
 use turul_a2a::A2aServer;
 use turul_a2a::card_builder::{AgentCardBuilder, AgentSkillBuilder};
@@ -104,17 +105,16 @@ impl AgentExecutor for SkillSecurityExecutor {
 }
 
 fn server() -> Result<A2aServer, A2aError> {
-    A2aServer::builder()
-        .executor(SkillSecurityExecutor)
-        .bind(([0, 0, 0, 0], 3006))
-        .build()
+    A2aServer::builder().executor(SkillSecurityExecutor).build()
 }
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let server = server()?;
+    let listener = Net::current()?.bind(([0, 0, 0, 0], 3006).into()).await?;
+    let mut server = server.serve(listener)?;
 
     println!("Skill-Security Agent listening on http://0.0.0.0:3006");
     println!("Agent card: http://localhost:3006/.well-known/agent-card.json");
@@ -132,8 +132,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"hello\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 /// In-process tests: the same server `main` runs, driven through its
@@ -162,7 +161,7 @@ mod tests {
 
     /// Only `secure-summary` advertises a skill-level requirement, and it
     /// names the agent-level `bearer` scheme.
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn card_advertises_bearer_requirement_on_secure_summary_only() {
         let (status, card) = call(
             Request::get("/.well-known/agent-card.json")
@@ -189,7 +188,7 @@ mod tests {
 
     /// Declaration-only: with no auth middleware, a request carrying no
     /// credentials still runs.
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn requests_succeed_without_credentials() {
         let body = json!({
             "message": {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}

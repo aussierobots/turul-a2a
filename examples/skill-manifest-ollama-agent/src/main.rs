@@ -16,6 +16,7 @@
 //!   cargo run -p turul-a2a-rust-client-example  # see README.md for caveat
 
 use std::sync::Arc;
+use turul_rt::net::Net;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -466,12 +467,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "offline-stub"
     };
 
-    let server = A2aServer::builder()
+    let listener = Net::current()?.bind(([0, 0, 0, 0], port).into()).await?;
+    let mut server = A2aServer::builder()
         .executor(executor)
-        .bind(([0, 0, 0, 0], port))
         .build()?
-        .bind()
-        .await?;
+        .serve(listener)?;
 
     // The address actually bound: `A2A_PORT=0` lets the OS pick a free
     // port, and the smoke tests read it from this line.
@@ -491,8 +491,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"{{\\\"user\\\":{{\\\"name\\\":\\\"Ada\\\"}},\\\"style\\\":\\\"formal\\\"}}\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 #[cfg(test)]

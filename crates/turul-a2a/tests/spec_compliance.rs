@@ -1070,7 +1070,6 @@ mod skill_security_grpc_roundtrip {
         let server = A2aServer::builder()
             .executor(SkillSecurityRoundtripExecutor)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("server build");
         let (http_router, grpc_router) =
@@ -1305,7 +1304,6 @@ mod grpc_parity {
         let server = A2aServer::builder()
             .executor(ComplianceAgent)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("compliance server");
         let (http_router, grpc_router) =

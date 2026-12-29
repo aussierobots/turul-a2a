@@ -269,7 +269,6 @@ async fn a_served_server_answers_its_blocking_send_and_then_stops_listening() {
     let storage = InMemoryA2aStorage::new();
     let server = builder(Behaviour::Honours, &storage)
         .shutdown_grace(Duration::from_millis(100))
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build");
     let listener = turul_rt::net::Net::current()

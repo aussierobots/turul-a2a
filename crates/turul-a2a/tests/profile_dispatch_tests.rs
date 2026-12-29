@@ -624,7 +624,6 @@ mod grpc {
                 seen,
             })
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
             .grpc_router()

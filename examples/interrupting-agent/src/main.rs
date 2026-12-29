@@ -10,15 +10,17 @@
 
 use interrupting_agent::FlightBookingExecutor;
 use turul_a2a::A2aServer;
+use turul_rt::net::Net;
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let server = A2aServer::builder()
         .executor(FlightBookingExecutor)
-        .bind(([0, 0, 0, 0], 3008))
         .build()?;
+    let listener = Net::current()?.bind(([0, 0, 0, 0], 3008).into()).await?;
+    let mut server = server.serve(listener)?;
 
     println!("Interrupting Agent listening on http://0.0.0.0:3008");
     println!("Agent card: http://localhost:3008/.well-known/agent-card.json");
@@ -37,6 +39,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"u2\",\"role\":\"ROLE_USER\",\"taskId\":\"<task.id>\",\"contextId\":\"<ctx>\",\"parts\":[{{\"text\":\"Helsinki\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }

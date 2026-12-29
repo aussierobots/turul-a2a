@@ -142,7 +142,7 @@ status code is only a fallback when the upstream sent no ErrorInfo.
 
 ### 5. Timeout
 
-- A `tokio::time::timeout` wraps every `send_message_proto` call with
+- The runtime's `timeout` wraps every `send_message_proto` call with
   the deadline from `REMOTE_TIMEOUT_SECS` (default 30s).
 - On timeout the delegate returns `A2aError::Internal("upstream timed
   out after Ns (upstream=<name>)")`, which the framework then surfaces

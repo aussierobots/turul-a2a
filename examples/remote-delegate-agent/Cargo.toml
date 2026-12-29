@@ -6,7 +6,7 @@ publish = false
 description = "Server-side delegating A2A agent: an AgentExecutor that owns an A2aClient and forwards inbound messages to a configured remote A2A agent."
 
 [dependencies]
-turul-rt = { workspace = true, features = ["tokio"] }
+turul-rt = { workspace = true, features = ["native"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }
 turul-http = { workspace = true, features = ["hyper", "tls"] }

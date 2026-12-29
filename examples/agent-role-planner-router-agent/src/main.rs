@@ -22,6 +22,7 @@
 //!   cargo run -p agent-role-planner-router-agent
 
 use std::sync::Arc;
+use turul_rt::net::Net;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -444,7 +445,7 @@ impl AgentExecutor for PlannerRouterExecutor {
     }
 }
 
-#[turul_rt::main(backend = "tokio")]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -455,12 +456,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_BIND_PORT);
 
-    let server = A2aServer::builder()
+    let listener = Net::current()?.bind(([0, 0, 0, 0], port).into()).await?;
+    let mut server = A2aServer::builder()
         .executor(executor)
-        .bind(([0, 0, 0, 0], port))
         .build()?
-        .bind()
-        .await?;
+        .serve(listener)?;
 
     // The address actually bound: `A2A_PORT=0` lets the OS pick a free
     // port, and the smoke tests read it from this line.
@@ -478,8 +478,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"add 3 5\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 // ---------------------------------------------------------------------------
