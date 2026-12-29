@@ -57,6 +57,8 @@ pub struct RuntimeConfig {
     pub timeout_abort_grace: Duration,
     /// Longest the cancel handler waits for the executor to commit its own terminal before it commits CANCELED itself. Default 5 seconds.
     pub cancel_handler_grace: Duration,
+    /// The class executors run in unless [`AgentExecutor::task_class`](crate::executor::AgentExecutor::task_class) says otherwise: `User` (the default) or `Cpu`.
+    pub executor_class: turul_rt_core::TaskClass,
     /// How often the cancel handler, and a blocking send whose executor was cancelled, re-read the task while waiting for a terminal. Default 100 milliseconds.
     pub cancel_handler_poll_interval: Duration,
     /// Delay between a cancel tripping an executor's token and aborting the executor if it has committed no terminal. Default 5 seconds.
@@ -178,6 +180,7 @@ impl Default for RuntimeConfig {
             executor_stall_timeout: None,
             idle_task_timeout: None,
             agent_card_max_age: Duration::from_secs(300),
+            executor_class: turul_rt_core::TaskClass::User,
             push_max_attempts: push.max_attempts as usize,
             push_backoff_base: push.backoff_base,
             push_backoff_cap: push.backoff_cap,
@@ -369,6 +372,14 @@ impl A2aServerBuilder {
     /// current.
     pub fn executor_stall_timeout(mut self, timeout: Duration) -> Self {
         self.runtime_config.executor_stall_timeout = Some(timeout);
+        self
+    }
+
+    /// The class executors run in unless
+    /// [`AgentExecutor::task_class`](crate::executor::AgentExecutor::task_class) answers for
+    /// the message: `User` (the default) or `Cpu`. `build()` refuses any other.
+    pub fn executor_class(mut self, class: turul_rt_core::TaskClass) -> Self {
+        self.runtime_config.executor_class = class;
         self
     }
 
@@ -692,6 +703,14 @@ impl A2aServerBuilder {
             .ok_or(A2aError::Internal("executor is required".into()))?;
 
         let liveness = &self.runtime_config;
+        if !matches!(
+            liveness.executor_class,
+            turul_rt_core::TaskClass::User | turul_rt_core::TaskClass::Cpu
+        ) {
+            return Err(A2aError::Internal(
+                "executor_class must be User or Cpu".into(),
+            ));
+        }
         if liveness.executor_lease_ttl.is_some_and(|d| d.is_zero()) {
             return Err(A2aError::Internal(
                 "executor_lease ttl must be greater than zero".into(),

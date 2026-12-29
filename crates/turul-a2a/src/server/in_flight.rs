@@ -45,6 +45,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use turul_rt_core::TaskClass;
 
 use tokio::sync::oneshot;
 use turul_rt_core::CancellationToken;
@@ -148,6 +149,14 @@ impl InFlightHandle {
         self.scope.spawn(future)
     }
 
+    /// [`Self::spawn`] in a given class.
+    pub(crate) fn spawn_in<F>(&self, class: TaskClass, future: F) -> JoinHandle<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.scope.task().class(class).spawn(future)
+    }
+
     /// Record that the executor made progress now.
     pub(crate) fn record_progress(&self) {
         *self
@@ -191,7 +200,7 @@ impl InFlightHandle {
         }
         let handle = Arc::clone(self);
         // On the server's scope: aborting the executor must not take the timer with it.
-        self.service.spawn(async move {
+        self.service.spawn_in(TaskClass::Control, async move {
             handle.service.sleep(grace).await;
             if !handle.terminal_committed() {
                 handle.abort();

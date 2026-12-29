@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use turul_a2a_types::{Message, Task};
 use turul_rt_core::CancellationToken;
+use turul_rt_core::TaskClass;
 
 use crate::error::A2aError;
 use crate::event_sink::EventSink;
@@ -177,6 +178,17 @@ pub trait AgentExecutor: Send + Sync {
         message: &Message,
         ctx: &ExecutionContext,
     ) -> Result<(), A2aError>;
+
+    /// The class of the task that runs [`Self::execute`] for this message, when it differs
+    /// from the server's [`executor_class`](crate::server::A2aServerBuilder::executor_class).
+    ///
+    /// Answer [`TaskClass::Cpu`] for work that computes for long between awaits, so that it
+    /// stays off the workers that serve requests. Only [`TaskClass::User`] and
+    /// [`TaskClass::Cpu`] are honoured. A class separates work only on a runtime that has
+    /// workers for it.
+    fn task_class(&self, _message: &Message) -> Option<TaskClass> {
+        None
+    }
 
     /// Check a message before it is accepted.
     ///

@@ -41,11 +41,12 @@
 //! `A2aAtomicStore::update_task_status_with_events`, regardless of
 //! whether the executor used the sink directly or mutated `&mut Task`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
 use turul_a2a_types::{Artifact, Message, Task, TaskState};
-use turul_rt_core::CancellationToken;
+use turul_rt_core::{CancellationToken, TaskClass};
 
 use crate::error::A2aError;
 use crate::event_sink::EventSink;
@@ -155,6 +156,28 @@ pub(crate) struct SpawnResult {
     pub cancellation: CancellationToken,
 }
 
+/// The executor's own answer for this message, else the server's default.
+fn executor_class(
+    executor: &dyn AgentExecutor,
+    message: &Message,
+    default: TaskClass,
+) -> TaskClass {
+    // Adopter code, run after the turn is committed: a panic here must not strand the task.
+    let asked =
+        catch_unwind(AssertUnwindSafe(|| executor.task_class(message))).unwrap_or_else(|_| {
+            tracing::error!("task_class panicked");
+            None
+        });
+    match asked {
+        Some(class @ (TaskClass::User | TaskClass::Cpu)) => class,
+        Some(refused) => {
+            tracing::warn!(?refused, used = ?default, "an executor runs as User or Cpu");
+            default
+        }
+        None => default,
+    }
+}
+
 /// Spawn the executor on a tracked handle.
 ///
 /// Fails with `A2aError::Internal` if an in-flight entry already exists
@@ -169,9 +192,12 @@ pub(crate) fn spawn_tracked_executor(
     deps: SpawnDeps,
     scope: SpawnScope,
     lease_clearer: Option<Arc<dyn A2aCancellationSupervisor>>,
+    default_class: TaskClass,
 ) -> Result<SpawnResult, A2aError> {
     let key: InFlightKey = (scope.tenant.clone(), scope.task_id.clone());
 
+    // Asked first: nothing is registered yet for it to leave behind.
+    let class = executor_class(&*deps.executor, &scope.message, default_class);
     let cancellation = CancellationToken::new();
     let (yielded_tx, yielded_rx) = oneshot::channel::<Task>();
 
@@ -211,7 +237,7 @@ pub(crate) fn spawn_tracked_executor(
     let exec_cancellation = cancellation.clone();
     let exec_sink = sink.clone();
 
-    let executor_jh = handle.spawn(async move {
+    let executor_jh = handle.spawn_in(class, async move {
         run_executor_for_existing_task(exec_deps, exec_scope, exec_sink, exec_cancellation).await;
     });
 
@@ -556,4 +582,57 @@ pub(crate) fn agent_text(text: &str) -> Message {
         turul_a2a_types::Role::Agent,
         vec![turul_a2a_types::Part::text(text.to_string())],
     )
+}
+
+#[cfg(test)]
+mod class_tests {
+    use async_trait::async_trait;
+    use turul_a2a_types::Part;
+
+    use super::*;
+
+    struct Answers(Option<TaskClass>);
+
+    #[async_trait]
+    impl AgentExecutor for Answers {
+        async fn execute(
+            &self,
+            _task: &mut Task,
+            _message: &Message,
+            _ctx: &ExecutionContext,
+        ) -> Result<(), A2aError> {
+            Ok(())
+        }
+
+        fn task_class(&self, _message: &Message) -> Option<TaskClass> {
+            self.0
+        }
+
+        fn agent_card(&self) -> turul_a2a_proto::AgentCard {
+            turul_a2a_proto::AgentCard::default()
+        }
+    }
+
+    #[test]
+    fn the_executors_answer_wins_over_the_applications() {
+        let message = Message::new("m", turul_a2a_types::Role::User, vec![Part::text("x")]);
+        let chosen = |answer, default| executor_class(&Answers(answer), &message, default);
+        assert_eq!(
+            chosen(Some(TaskClass::Cpu), TaskClass::User),
+            TaskClass::Cpu
+        );
+        assert_eq!(
+            chosen(Some(TaskClass::User), TaskClass::Cpu),
+            TaskClass::User
+        );
+        assert_eq!(chosen(None, TaskClass::Cpu), TaskClass::Cpu);
+        assert_eq!(
+            chosen(Some(TaskClass::Control), TaskClass::Cpu),
+            TaskClass::Cpu
+        );
+        assert_eq!(
+            chosen(Some(TaskClass::Blocking), TaskClass::User),
+            TaskClass::User
+        );
+    }
 }

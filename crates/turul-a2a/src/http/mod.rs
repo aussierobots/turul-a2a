@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use turul_http::{Body, BodyError, Handler, Request, RequestContext, Response};
-use turul_rt_core::{BoxFuture, TaskScope};
+use turul_rt_core::{BoxFuture, TaskClass, TaskScope};
 
 use crate::error::A2aError;
 use crate::middleware::AuthIdentity;
@@ -153,6 +153,7 @@ impl Inner {
         match route {
             Route::Matched(target) => {
                 let send = target.operation == Operation::SendMessage;
+                let class = target.operation.task_class();
                 let call = Call {
                     target,
                     identity: caller.identity,
@@ -161,26 +162,37 @@ impl Inner {
                     body,
                     cx,
                 };
-                if !send {
-                    return call.run(state).await;
+                // A send that has begun to write, and a cancel, finish even if the client
+                // goes away. A stream detaches its own send.
+                if class == TaskClass::Control || send {
+                    let service = state.service.clone();
+                    return service
+                        .run_detached(class, call.run(state))
+                        .await
+                        .unwrap_or_else(send_failed);
                 }
-                // A send that has begun to write finishes even if the client goes away.
+                call.run(state).await
+            }
+            Route::AgentCard => {
                 let service = state.service.clone();
+                let class = Operation::GetAgentCard.task_class();
                 service
-                    .run_send(call.run(state))
+                    .run_detached(class, async move {
+                        crate::router::agent_card(&state, &parts.headers)
+                    })
                     .await
                     .unwrap_or_else(send_failed)
             }
-            Route::AgentCard => crate::router::agent_card(&state, &parts.headers),
             Route::JsonRpc => {
-                // The method is only known once the body is read, so every call is run as
-                // a send would be.
                 let service = state.service.clone();
                 let (identity, headers) = (caller.identity, parts.headers);
                 let body = body.unwrap_or_default();
+                // Whatever does not name an operation is answered as a send is.
+                let class = crate::jsonrpc::operation_of(&body, &headers)
+                    .map_or(TaskClass::User, Operation::task_class);
                 let request = body.clone();
                 service
-                    .run_send(async move {
+                    .run_detached(class, async move {
                         crate::jsonrpc::dispatch_request(state, &identity, &headers, body, &cx)
                             .await
                     })

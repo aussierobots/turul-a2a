@@ -1,6 +1,7 @@
 //! Shared server state, and the operations every transport runs.
 
 use std::sync::Arc;
+use turul_rt_core::TaskClass;
 
 use ::http::{HeaderMap, StatusCode, header};
 use turul_http::{Body, Response};
@@ -237,17 +238,17 @@ pub(crate) async fn send_stream(
     let (tenant, owner) = (tenant.to_string(), owner.to_string());
     let extensions = activated_extensions.clone();
     service
-        .run_send(async move {
+        .run_detached(TaskClass::User, async move {
             open_send_stream(state, &tenant, &owner, claims, &extensions, body).await
         })
         .await
         .map_err(send_task_failed)?
 }
 
-/// A send that panicked. The panic message stays in the log: it can carry internal data.
+/// A request task that panicked. The panic message stays in the log: it can carry internal data.
 pub(crate) fn send_task_failed(error: turul_rt_core::JoinError) -> A2aError {
-    tracing::error!(error = %error, "send task failed");
-    A2aError::Internal("send task failed".into())
+    tracing::error!(error = %error, "request task failed");
+    A2aError::Internal("request task failed".into())
 }
 
 /// An agent card response with the caching headers A2A v1.0.1 Section
@@ -420,6 +421,7 @@ pub(crate) async fn open_send_stream(
             .runtime_config
             .executor_lease_ttl
             .map(|_| state.cancellation_supervisor.clone()),
+        state.runtime_config.executor_class,
     )?;
     drop(admitted);
 
@@ -1185,6 +1187,7 @@ pub async fn core_send_message(
             .runtime_config
             .executor_lease_ttl
             .map(|_| state.cancellation_supervisor.clone()),
+        state.runtime_config.executor_class,
     )?;
     // The executor is registered: shutdown now sees it there.
     drop(admitted);
@@ -1629,7 +1632,7 @@ pub async fn core_cancel_task(
     let task_id = task_id.to_string();
     let service = state.service.clone();
     service
-        .spawn(async move {
+        .spawn_in(TaskClass::Control, async move {
             cancel_grace_then_commit(state, &tenant, &owner, &task_id, &context_id).await
         })
         .await

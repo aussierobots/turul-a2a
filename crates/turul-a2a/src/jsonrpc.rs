@@ -17,6 +17,7 @@ use turul_a2a_types::wire::jsonrpc as methods;
 
 use crate::error::A2aError;
 use crate::middleware::AuthIdentity;
+use crate::operation::Operation;
 use crate::router::AppState;
 
 /// Path of the JSON-RPC endpoint.
@@ -433,6 +434,23 @@ async fn dispatch(
     }
 }
 
+/// The operation a request body asks for, read ahead of dispatch to choose its class.
+pub(crate) fn operation_of(body: &str, headers: &http::HeaderMap) -> Option<Operation> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        method: String,
+    }
+    let method = serde_json::from_str::<Envelope>(body).ok()?.method;
+    #[cfg(feature = "compat-v03")]
+    let method = crate::compat_v03::maybe_normalize_method(
+        &method,
+        crate::compat_v03::detect_compat_mode(&method, headers),
+    );
+    #[cfg(not(feature = "compat-v03"))]
+    let _ = headers;
+    Operation::from_jsonrpc_method(&method)
+}
+
 // =========================================================
 // JSON-RPC streaming dispatch
 // =========================================================
@@ -772,4 +790,22 @@ fn jsonrpc_error(id: Value, code: i32, message: &str, data: Option<Value>) -> Va
         "id": id,
         "error": error,
     })
+}
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+
+    #[test]
+    fn json_rpc_names_its_work_as_rest_does() {
+        let asked = |method: &str| {
+            let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method});
+            operation_of(&body.to_string(), &http::HeaderMap::new())
+        };
+        assert_eq!(asked("SendMessage"), Some(Operation::SendMessage));
+        assert_eq!(asked("SubscribeToTask"), Some(Operation::SubscribeToTask));
+        assert_eq!(asked("CancelTask"), Some(Operation::CancelTask));
+        assert_eq!(asked("NoSuchMethod"), None);
+        assert_eq!(operation_of("not json", &http::HeaderMap::new()), None);
+    }
 }

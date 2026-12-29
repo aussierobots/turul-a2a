@@ -11,6 +11,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `A2aServer::handler()` gives the server as a `turul_http::Handler`, so an application can wrap it; `A2aServer::serve(listener)` serves it on a listener you bind; `A2aServerBuilder::route(path, handler)` adds your own routes (no authentication or `A2A-Version` check, and protocol paths are refused); `max_request_bytes` and `http_config` set the body and connection limits.
+- Workload classification: the server runs reads, cancels and subscriptions in the runtime's `Control` class and sends in `User`. `AgentExecutor::task_class` and `A2aServerBuilder::executor_class` move compute-heavy executors to `Cpu`. It separates work only on a runtime with workers for those classes.
 - Graceful shutdown: `RunningA2aServer::shutdown` (or `A2aServer::shutdown(grace)` when you host the handler) refuses new messages with HTTP 503 / JSON-RPC -32603 / gRPC UNAVAILABLE (`A2aError::ShuttingDown`), ends open streams, lets executors finish for `shutdown_grace` (30 s), then cancels and aborts the rest and fails their tasks. Tasks waiting on the client are left alone.
 - `turul-a2a-auth` features `aws_lc_rs` (default) and `rust_crypto` select the JWT crypto backend. For RustCrypto, set `default-features = false, features = ["rust_crypto"]` on both `turul-a2a-auth` and your own `turul-jwt-validator` dependency.
 

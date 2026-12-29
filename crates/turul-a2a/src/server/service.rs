@@ -1,6 +1,7 @@
 //! Where the server's background work runs and whose clock it uses.
 
 use std::future::Future;
+use turul_rt_core::TaskClass;
 
 use turul_rt_core::{
     CancellationToken, Duration, Instant, JoinError, JoinHandle, RuntimeHandle, ScopeHandle, Sleep,
@@ -46,22 +47,34 @@ impl Service {
         self.scope.spawn(future)
     }
 
-    /// Run a send so that it does not depend on its caller staying connected. Once shutdown
+    pub(crate) fn spawn_in<F>(&self, class: TaskClass, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.scope.task().class(class).spawn(future)
+    }
+
+    /// Run a request's work in `class` so that it does not depend on its caller staying connected. Once shutdown
     /// has begun it runs on the caller, where it is refused before writing anything.
-    pub(crate) async fn run_send<F>(&self, send: F) -> Result<F::Output, JoinError>
+    pub(crate) async fn run_detached<F>(
+        &self,
+        class: TaskClass,
+        work: F,
+    ) -> Result<F::Output, JoinError>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         match self.answering.enter() {
             Ok(answering) if !self.admission.is_closed() => {
-                self.spawn(async move {
+                self.spawn_in(class, async move {
                     let _answering = answering;
-                    send.await
+                    work.await
                 })
                 .await
             }
-            _ => Ok(send.await),
+            _ => Ok(work.await),
         }
     }
 

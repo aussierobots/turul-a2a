@@ -160,3 +160,4 @@ turul-rt and turul-http are not on crates.io, and their repositories use SHA-256
 
 - 2026-12-29: Proposed.
 - 2026-12-29: SQLite and PostgreSQL storage stay on Tokio in 0.3.0 and are refused on the native backend; the trial of sqlx on smol is dropped.
+- 2026-12-29: A JSON-RPC body is read for its method before dispatch, to choose the class. gRPC runs only on the Tokio backend, which has no classes, so it spawns nothing for them. `Control` work, and the cancel commit and abort timer behind it, run on the server's scope, so a cancel finishes when its client goes away.
