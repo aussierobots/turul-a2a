@@ -1,6 +1,6 @@
 # ADR-034: turul-rt and turul-http as the Runtime and HTTP Foundation
 
-- **Status:** Proposed. The maintainer approved the direction on 2026-12-29. It becomes Accepted when the last path it replaces is deleted.
+- **Status:** Accepted on 2026-12-30. The maintainer approved the direction on 2026-12-29, and the paths it replaces are deleted. Costs against the axum server are in [the measurements](../../benchmarks/results/README.md).
 - **Date:** 2026-12-29
 - **Release:** 0.3.0, client and server together.
 - **Changes, each in the slice that changes its code:** ADR-004, ADR-005, ADR-006, ADR-007, ADR-008, ADR-010, ADR-011, ADR-012, ADR-013, ADR-014, ADR-029, ADR-033
@@ -23,7 +23,7 @@ turul-rt is a runtime contract with a native backend and a Tokio backend. turul-
 
 Library crates depend on `turul-rt-core`, `turul-http` and `turul-sse`, never on the `turul-rt` facade or on a backend. Applications, examples and tests depend on the facade and choose the backend. Native is the facade's default.
 
-`tokio`, `tokio-util`, `tokio-stream`, `axum`, `tower` and `reqwest` leave the default dependencies of `turul-a2a` and `turul-a2a-client`. What the contract does not offer comes from crates that need no runtime: `futures` (one-shot channel), `event-listener` (wake-ups), and `std` locks where no lock is held across an await. `hyper` still brings in `tokio` with its `sync` feature alone, which needs no running runtime.
+`tokio-util`, `tokio-stream`, `axum`, `tower` and `reqwest` leave the default dependencies of `turul-a2a` and `turul-a2a-client`; `turul-a2a` keeps `tokio` with `sync` and `macros` only (channels and `select!`, neither needs a running runtime). What the contract does not offer comes from crates that need no runtime: `futures` (one-shot channel), `event-listener` (wake-ups), and `std` locks where no lock is held across an await. `hyper` still brings in `tokio` with its `sync` feature alone, which needs no running runtime.
 
 ### 2. Client
 
@@ -125,7 +125,7 @@ The application supplies the outbound connector and TLS configuration in a `Push
 | Lambda | `lambda_runtime` | crate `turul-a2a-aws-lambda` | None |
 | Bearer authentication | turul-jwt-validator 0.4 fetches keys with reqwest and Tokio's timer, and panics without Tokio | crate `turul-a2a-auth` | A turul-http transport, owned by that project and planned for a later release. Until then the native backend is refused |
 
-Each of these checks for a Tokio context when it is constructed, or in `build()`, and returns an error that names the part and the backend to select. None may panic on the first request.
+Each of these checks for a Tokio context when it is constructed, or in `build()`, and returns an error that names the part and the backend to select. None may panic on the first request. The SQS queue takes a ready-made client, so it is checked at `enqueue`.
 
 ### 10. Development pins
 
@@ -154,7 +154,7 @@ turul-rt and turul-http are not on crates.io, and their repositories use SHA-256
 5. A custom route is reached without credentials on a server that requires them, and `build()` refuses a duplicate and an A2A path.
 6. Cancel and get are answered while every worker is occupied by `Cpu` executors (native backend with control workers).
 7. Every part in section 9 returns its error, and does not panic, on the native backend.
-8. No default dependency of `turul-a2a` or `turul-a2a-client` is axum, tower, reqwest, tokio-util, or tokio with a feature beyond `sync`.
+8. No default dependency of `turul-a2a` or `turul-a2a-client` is axum, tower, reqwest, tokio-util, or tokio with a feature beyond `sync` and `macros`.
 
 ## Revision log
 
@@ -163,3 +163,4 @@ turul-rt and turul-http are not on crates.io, and their repositories use SHA-256
 - 2026-12-29: A JSON-RPC body is read for its method before dispatch, to choose the class. gRPC runs only on the Tokio backend, which has no classes, so it spawns nothing for them. `Control` work, and the cancel commit and abort timer behind it, run on the server's scope, so a cancel finishes when its client goes away.
 - 2026-12-29: Default builds keep `tokio` with `sync` and `macros` (the latter for `select!`). Tokio-only parts are refused by asking for a current Tokio runtime, which is what they need. The SQS queue takes a ready-made client and is checked at `enqueue`.
 - 2026-12-30: `run`, `bind` and `BoundA2aServer` are gone from the code. Examples run on the native backend; besides those that use section 9, `skill-manifest-ollama-agent` stays on Tokio because its model client needs it. Signal handling in `echo-agent` uses the `ctrlc` crate.
+- 2026-12-30: Accepted. Against the axum server, the Tokio backend costs about the same processor time per operation (12% more for `subscribe`); the native backend costs 12% to 37% more, with a much shorter tail for reads at moderate load.
