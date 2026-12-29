@@ -119,7 +119,7 @@ The application supplies the outbound connector and TLS configuration in a `Push
 | --- | --- | --- | --- |
 | gRPC server and client | tonic, over hyper's HTTP/2 | feature `grpc` | None: turul-http has no HTTP/2 |
 | DynamoDB storage; SQS queue | The AWS SDK's default HTTP client and timer | features `dynamodb`, `sqs` | The SDK accepts another HTTP client and sleeper. An adapter over `HttpClient` is possible; not in 0.3.0 |
-| SQLite and PostgreSQL storage | sqlx is built with its Tokio runtime | features `sqlite`, `postgres` | sqlx also has a smol runtime, and picks Tokio when it is running. To be tried on the native backend with the parity suites before this row is final |
+| SQLite and PostgreSQL storage | sqlx is built with its Tokio runtime | features `sqlite`, `postgres` | sqlx also has a smol runtime, which could lift this later. Not in 0.3.0 |
 | Lambda | `lambda_runtime` | crate `turul-a2a-aws-lambda` | None |
 | Bearer authentication | turul-jwt-validator 0.4 fetches keys with reqwest and Tokio's timer, and panics without Tokio | crate `turul-a2a-auth` | A turul-http transport, owned by that project and planned for a later release. Until then the native backend is refused |
 
@@ -157,3 +157,4 @@ turul-rt and turul-http are not on crates.io, and their repositories use SHA-256
 ## Revision log
 
 - 2026-12-29: Proposed.
+- 2026-12-29: SQLite and PostgreSQL storage stay on Tokio in 0.3.0 and are refused on the native backend; the trial of sqlx on smol is dropped.

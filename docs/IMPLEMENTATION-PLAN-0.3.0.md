@@ -28,7 +28,7 @@
 1. A client that disconnects during a blocking send: the task still ends normally. (Task 7)
 2. A reply or a stream event larger than 1 MiB, such as a task snapshot with large artifacts: it arrives whole. (Tasks 5 and 7)
 3. A blocking send on an application's own server with the 30 s default request timeout: the caller gets the task, not a 503. (Task 7)
-4. A process started on the native backend with a Tokio-only part: a clear error at start-up, no panic on the first request. (Task 10)
+4. A process started on the native backend with a Tokio-only part: a clear error at start-up, no panic on the first request. (Tasks 10 and 11)
 5. A send that arrives on an open connection after shutdown began: refused, and nothing is written. (Task 8)
 
 ## Increments
@@ -50,20 +50,20 @@
 ### Task 1: Load harness
 
 **Files:**
-- Create: `benchmarks/load/{Cargo.toml,Cargo.lock,src/main.rs}`: a workspace of its own, so its client never changes with ours
+- Create: `benchmarks/load/{Cargo.toml,Cargo.lock,src/main.rs,src/check.rs}`: a workspace of its own, so its client never changes with ours
 - Create: `benchmarks/server/{Cargo.toml,src/main.rs}`: workspace member, `publish = false`
-- Create: `benchmarks/run.sh`, `benchmarks/README.md`
+- Create: `benchmarks/run.sh`, `benchmarks/summary.py`, `benchmarks/rates.tsv`, `benchmarks/README.md`
 - Modify: root `Cargo.toml` (`members`, `exclude = ["benchmarks/load"]`)
 
 **Interfaces:**
-- Produces: `a2a-bench-server`: prints `listening <addr>` and serves an in-memory agent. Text `echo` completes at once with one artifact; `stream` emits 16 artifact chunks and completes; `wait` waits for its cancellation token, then commits CANCELED.
-- Produces: `a2a-load <base-url> <shape> --connections N --ops M`: prints one TSV row: `shape connections ops errors seconds per_s p50_us p99_us`.
-- Shapes: `card`, `get`, `send`, `send-jsonrpc`, `stream`, `cancel`, `subscribe`.
+- Produces: `a2a-bench-server`: prints `listening <addr>` and serves an in-memory agent. Text `echo` completes at once with one artifact; `stream` emits 16 artifact chunks and completes; `wait` waits for its cancellation token, then commits CANCELED; `tick` emits an artifact every 10 ms for `subscribe`.
+- Produces: `a2a-load ADDR SHAPE RATE SERVER_PID`: offers the shape at a fixed rate on 64 connections, with a status probe at 500 a second on 4 more, for 2 s of warm-up and 8 s measured. Prints one TSV row: latencies of both, rates achieved, errors, the server's CPU and peak memory.
+- Shapes: `card`, `get`, `list`, `send`, `send-jsonrpc`, `stream`, `cancel`, `subscribe`.
 
 - [ ] **Step 1:** Write the reply checks as unit tests of `a2a-load`: `a_failed_task_is_an_error`, `a_reply_for_another_task_is_an_error`, `a_stream_with_a_missing_chunk_is_an_error`, `a_stream_without_a_terminal_status_is_an_error`. Each gives the check a hand-written reply and asserts `Err`.
 - [ ] **Step 2:** `cargo test --manifest-path benchmarks/load/Cargo.toml`. Expected: FAIL, the checks do not exist.
-- [ ] **Step 3:** Implement the checks, the shapes and the server. Every operation's reply is checked; one failed check makes the exit status 1. The number of operations is fixed, so compared runs do equal work. `cancel` times from sending the cancel to its CANCELED reply. `subscribe` holds N streams and times each event from its commit to its arrival.
-- [ ] **Step 4:** Run the tests again, then every shape at 8 connections and 1,000 operations. Expected: PASS, and `errors` is 0 in every row.
+- [ ] **Step 3:** Implement the checks, the shapes and the server. Every operation's reply is checked; one failed check makes the exit status 1. A latency counts from the moment its request was due. A run with an error, or below 99 in a hundred of its rate, is refused and not averaged. `cancel` times from sending the cancel to its CANCELED reply. `subscribe` holds N streams and times each event from its commit to its arrival.
+- [ ] **Step 4:** Run the tests again, then every shape once at a low rate. Expected: PASS, and `errors` is 0 in every row. A rate the server cannot carry exits 1.
 - [ ] **Step 5:** Commit: `Load harness for the A2A server`.
 
 ### Task 2: Tokio baselines
@@ -71,9 +71,9 @@
 **Files:** Create `benchmarks/results/tokio-axum.tsv` and `benchmarks/results/tokio-axum.env` (revision, `rustc`, kernel, processor, governor, cores used).
 
 - [ ] **Step 1:** Ask the `turul-rt` session for a quiet slot.
-- [ ] **Step 2:** `run.sh` builds the server in release mode, pins server and load to separate physical cores, and starts a fresh server for each row. It runs each shape at 1, 64 and 512 connections, five times in rotated order. It also records the server's CPU time per operation and its peak resident memory.
-- [ ] **Step 3:** Measure two servers: the released one, and one whose only change is `TCP_NODELAY` on accepted sockets. Without that option a 16-chunk stream takes 41 ms instead of 0.2 ms, and the migration must not be credited with it.
-- [ ] **Step 4:** Check that every row has `errors` 0. Record the spread of the five runs beside each median.
+- [ ] **Step 2:** `run.sh` builds the server in release mode, pins server and load to separate physical cores, and starts a fresh server for each row. It offers each shape at two rates, near 40 and 70 in a hundred of the server's four processors or as much as 64 connections carry, ten times in rotated order. It also records the server's CPU time per operation and its peak resident memory.
+- [ ] **Step 3:** Measure two servers: the released one, and for `stream` and `subscribe` one whose only change is `TCP_NODELAY` on accepted sockets. Without that option a 16-chunk stream takes 41 ms instead of 0.2 ms, and the migration must not be credited with it.
+- [ ] **Step 4:** Check that every row has `errors` 0. Record the spread of the ten runs beside each median. Run `get` with `oha` at the same rate and connections, so figures taken with it elsewhere can be set beside these.
 - [ ] **Step 5:** Commit: `Baselines of the axum server on Tokio`.
 
 ### Task 3: Development pins
@@ -204,9 +204,9 @@
 
 ### Task 11: Isolate what needs Tokio
 
-**Files:** Modify `src/storage/{sqlite,postgres,dynamodb}.rs`, `src/grpc/*`, root `Cargo.toml`; ADR-014, and section 9 of ADR-034.
+**Files:** Modify `src/storage/{sqlite,postgres,dynamodb}.rs`, `src/grpc/*`, root `Cargo.toml`; ADR-014.
 
-- [ ] **Step 1:** Add sqlx's `runtime-smol` beside `runtime-tokio` and run both SQL parity suites on the native backend. If they pass, keep it and correct the table in ADR-034. If not, record what failed there and make the constructors return `A2aStorageError` naming the Tokio backend.
+- [ ] **Step 1:** Write `the_sqlite_store_on_the_native_backend_is_refused` and `the_postgres_store_on_the_native_backend_is_refused`: the constructors return an `A2aStorageError` that names the Tokio backend. Expected: FAIL, then implement, then PASS. Both SQL parity suites pass on the Tokio backend.
 - [ ] **Step 2:** Write `the_dynamodb_store_on_the_native_backend_is_refused` and `the_grpc_router_on_the_native_backend_is_refused`. Expected: FAIL, then implement, then PASS.
 - [ ] **Step 3:** The same for the gRPC client, the SQS queue and the Lambda handler: `the_grpc_client_on_the_native_backend_is_refused`, `the_sqs_queue_on_the_native_backend_is_refused`, `the_lambda_handler_on_the_native_backend_is_refused`.
 - [ ] **Step 4:** Make `tokio`, `tokio-util` and `tokio-stream` optional, enabled only by the features that need them. `cargo tree -e normal,features` for `turul-a2a` and `turul-a2a-client` on default features shows no axum, tower, reqwest or tokio-util, and `tokio` with `sync` alone. The gRPC suites pass on the Tokio backend.
@@ -220,7 +220,7 @@
 
 ### Task 13: Comparison
 
-- [ ] **Step 1:** In one quiet slot, run `benchmarks/run.sh` for three servers in rotation: the one from Task 2's revision, the new one on Tokio, the new one on native. The load binary is the same.
+- [ ] **Step 1:** In one quiet slot, run `benchmarks/run.sh` for three servers in rotation: the one from Task 2's revision, the new one on Tokio, the new one on native; for `stream` and `subscribe` also Task 2's `TCP_NODELAY` server. The load binary is the same.
 - [ ] **Step 2:** Commit rows and a table of medians with their spread. Say where the new server is slower as plainly as where it is faster.
 - [ ] **Step 3:** Delete from the code and manifests anything ADR-034 replaced that is still there, then set it to Accepted.
 
