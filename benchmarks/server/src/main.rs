@@ -5,6 +5,7 @@
 //! - `wait` waits to be cancelled.
 //! - `tick N` waits two seconds, emits an artifact every 10 ms, N in all, each with its number and the time, and completes.
 
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use turul_rt::RuntimeHandle;
 use turul_rt::net::Net;
@@ -19,7 +20,10 @@ use turul_http::{Body, Request, RequestContext, Response};
 
 const CHUNKS: usize = 16;
 
-struct Bench;
+struct Bench {
+    /// The task the load's status probe reads, which a bounded store must not expire.
+    probed: Arc<OnceLock<String>>,
+}
 
 fn artifact(id: usize, text: String) -> Artifact {
     Artifact::new(format!("a-{id}"), vec![Part::text(text)])
@@ -37,6 +41,9 @@ impl AgentExecutor for Bench {
         let (what, rest) = text.split_once(' ').unwrap_or((&text, ""));
         match what {
             "echo" => {
+                if rest.is_empty() {
+                    let _ = self.probed.set(ctx.task_id.clone());
+                }
                 ctx.events
                     .emit_artifact(artifact(0, rest.to_owned()), false, true)
                     .await?;
@@ -127,13 +134,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let storage = InMemoryA2aStorage::new().with_retention(RetentionConfig::new(ttl, ttl));
     let held = storage.clone();
-    let mut builder = A2aServer::builder().executor(Bench).storage(storage).route(
-        "/held",
-        move |_: Request<Body>, _: RequestContext| {
+    let probed = Arc::new(OnceLock::<String>::new());
+    if ttl > 0 {
+        // Written again well inside the TTL, so it never comes of age.
+        let (store, probed) = (storage.clone(), Arc::clone(&probed));
+        RuntimeHandle::current().spawn(async move {
+            let runtime = RuntimeHandle::current();
+            loop {
+                runtime
+                    .sleep_until(runtime.now() + Duration::from_millis(250))
+                    .await;
+                if let Some(id) = probed.get()
+                    && let Ok(Some(task)) = store.get_task("", id, "anonymous", None).await
+                {
+                    let _ = store.update_task("", "anonymous", task).await;
+                }
+            }
+        });
+    }
+    let mut builder = A2aServer::builder()
+        .executor(Bench {
+            probed: Arc::clone(&probed),
+        })
+        .storage(storage)
+        .route("/held", move |_: Request<Body>, _: RequestContext| {
             let store = held.clone();
             async move { Response::new(Body::from(holding(&store).await)) }
-        },
-    );
+        });
     if ttl > 0 {
         builder = builder.maintenance(Duration::from_millis(250));
     }
