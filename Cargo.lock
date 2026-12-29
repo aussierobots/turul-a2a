@@ -5029,6 +5029,7 @@ dependencies = [
  "turul-rpc",
  "turul-rt",
  "turul-rt-core",
+ "turul-rt-native",
  "turul-rt-tokio",
  "turul-sse",
  "url",

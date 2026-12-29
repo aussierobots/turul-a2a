@@ -142,15 +142,6 @@ pub struct InMemoryA2aStorage {
     /// events older than the window and terminal tasks older than the
     /// window.
     retention: RetentionConfig,
-    #[cfg(test)]
-    cas_hook: Arc<RwLock<Option<CasHook>>>,
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-struct CasHook {
-    paused: Arc<tokio::sync::Notify>,
-    resume: Arc<tokio::sync::Notify>,
 }
 
 /// Backing row for a pending-dispatch marker. Mirrors the public
@@ -184,8 +175,6 @@ impl InMemoryA2aStorage {
             pending_dispatches: Arc::new(RwLock::new(HashMap::new())),
             push_dispatch_enabled: false,
             retention: RetentionConfig::DISABLED,
-            #[cfg(test)]
-            cas_hook: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -204,16 +193,6 @@ impl InMemoryA2aStorage {
     pub fn with_push_dispatch_enabled(mut self, enabled: bool) -> Self {
         self.push_dispatch_enabled = enabled;
         self
-    }
-
-    #[cfg(test)]
-    async fn install_cas_race_hook(&self) -> CasHook {
-        let hook = CasHook {
-            paused: Arc::new(tokio::sync::Notify::new()),
-            resume: Arc::new(tokio::sync::Notify::new()),
-        };
-        *self.cas_hook.write().await = Some(hook.clone());
-        hook
     }
 }
 
@@ -740,75 +719,19 @@ impl A2aPushNotificationStorage for InMemoryA2aStorage {
             config.id.clone(),
         );
 
-        // Causal-floor CAS in two reads:
-        //   1. Read `latest_event_sequence` (brief `tasks` read guard).
-        //   2. Re-read under a held `tasks` read guard and compare; if
-        //      unchanged, insert the config + stamp under a `push_configs`
-        //      write guard held concurrently with the `tasks` read guard.
-        //      If the re-read disagrees, a concurrent atomic commit
-        //      advanced the floor — retry with bounded backoff.
-        //
-        // The two reads leave an observable window between them that the
-        // test hook instruments; in production the window is nanoseconds.
-        const MAX_ATTEMPTS: u32 = 5;
-        let backoffs_ms: [u64; 4] = [10, 50, 250, 1000];
-        for attempt in 0..MAX_ATTEMPTS {
-            let seq_read = {
-                let tasks = self.tasks.read().await;
-                tasks
-                    .get(&task_key)
-                    .map(|t| t.latest_event_sequence)
-                    .unwrap_or(0)
-            };
-
-            #[cfg(test)]
-            {
-                // Test-only: allow a deterministic interleaving between
-                // the initial read and the re-read below so the CAS
-                // retry path is exercised.
-                let hook = { self.cas_hook.read().await.clone() };
-                if let Some(h) = hook {
-                    h.paused.notify_waiters();
-                    h.resume.notified().await;
-                }
-            }
-
-            // Second read: re-acquire tasks read guard. While we hold it,
-            // no `update_task_*_with_events` can acquire tasks.write().
-            // Re-read under the guard; if it matches `seq_read`, the
-            // CAS has succeeded and we insert while the guard is held.
-            let tasks_guard = self.tasks.read().await;
-            let seq_now = tasks_guard
-                .get(&task_key)
-                .map(|t| t.latest_event_sequence)
-                .unwrap_or(0);
-            if seq_now != seq_read {
-                drop(tasks_guard);
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    return Err(A2aStorageError::CreateConfigCasTimeout {
-                        tenant: tenant.into(),
-                        task_id: config.task_id.clone(),
-                    });
-                }
-                let ms = backoffs_ms[attempt as usize];
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                continue;
-            }
-
-            self.push_configs.write().await.insert(
-                push_key,
-                StoredPushConfig {
-                    config: config.clone(),
-                    registered_after_event_sequence: seq_read,
-                },
-            );
-            drop(tasks_guard);
-            return Ok(config);
-        }
-        Err(A2aStorageError::CreateConfigCasTimeout {
-            tenant: tenant.into(),
-            task_id: config.task_id.clone(),
-        })
+        // The config is stamped with the task's latest event sequence, its causal floor.
+        // Commits need `tasks` for writing, so none lands between the read and the insert.
+        let tasks = self.tasks.read().await;
+        let floor = tasks.get(&task_key).map_or(0, |t| t.latest_event_sequence);
+        self.push_configs.write().await.insert(
+            push_key,
+            StoredPushConfig {
+                config: config.clone(),
+                registered_after_event_sequence: floor,
+            },
+        );
+        drop(tasks);
+        Ok(config)
     }
 
     async fn get_config(
@@ -2341,150 +2264,40 @@ mod tests {
         parity_tests::test_late_create_config_stamps_advanced_sequence(&s, &s, &s).await;
     }
 
-    /// — real interleaving race.
-    ///
-    /// Uses the `CasHook` instrumentation to force `create_config` to
-    /// pause AFTER its initial `latest_event_sequence` read and BEFORE
-    /// the re-read/insert. While paused, a concurrent
-    /// `update_task_status_with_events` commits a terminal event that
-    /// advances the floor. When `create_config` resumes, its CAS
-    /// re-read detects the mismatch, the backoff fires, and the next
-    /// attempt stamps the config with the ADVANCED sequence — not the
-    /// stale one. Fan-out for the terminal event then excludes the
-    /// config.
-    ///
-    /// A backend without a CAS retry loop would fail this test:
-    /// create_config would write the stale sequence and the config
-    /// would incorrectly appear in the terminal event's eligible set.
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
-    async fn test_create_config_cas_retries_under_interleaving() {
-        use crate::storage::A2aAtomicStore;
-        use crate::streaming::{ArtifactUpdatePayload, StreamEvent};
-        use turul_a2a_types::TaskState;
-
+    async fn no_commit_lands_while_a_config_is_being_stamped() {
+        use turul_a2a_types::{Task, TaskState, TaskStatus};
         let s = storage();
-        let tenant = "t-race";
-        let task_id = "task-race";
-        let owner = "owner-1";
-
-        // Seed Working, bump latest_event_sequence to 3.
+        let (tenant, task_id) = ("t-floor", "task-floor");
         let task =
-            Task::new(task_id, TaskStatus::new(TaskState::Working)).with_context_id("ctx-race");
-        A2aTaskStorage::create_task(&s, tenant, owner, task.clone())
+            Task::new(task_id, TaskStatus::new(TaskState::Working)).with_context_id("ctx-floor");
+        A2aTaskStorage::create_task(&s, tenant, "owner", task)
             .await
             .expect("seed");
-        for i in 0..3 {
-            let evt = StreamEvent::ArtifactUpdate {
-                artifact_update: ArtifactUpdatePayload {
-                    task_id: task_id.into(),
-                    context_id: "ctx-race".into(),
-                    artifact: serde_json::json!({"id": format!("a-{i}"), "parts": []}),
-                    append: false,
-                    last_chunk: true,
-                },
-            };
-            s.update_task_with_events(tenant, owner, task.clone(), vec![evt])
-                .await
-                .expect("bump");
-        }
 
-        // Install the CAS race hook. create_config will pause after
-        // reading latest_event_sequence (=3) and await `resume`.
-        let hook = s.install_cas_race_hook().await;
-
-        let storage_for_task = s.clone();
-        let create_handle = tokio::spawn(async move {
+        // Holding the configs stops `create_config` between its read and its insert.
+        let configs = s.push_configs.write().await;
+        let scope = turul_rt_core::RuntimeHandle::current().scope();
+        let creator = s.clone();
+        let create = scope.spawn(async move {
             A2aPushNotificationStorage::create_config(
-                &storage_for_task,
+                &creator,
                 tenant,
                 turul_a2a_proto::TaskPushNotificationConfig {
                     tenant: tenant.into(),
-                    id: "cfg-race".into(),
+                    id: "cfg".into(),
                     task_id: task_id.into(),
-                    url: "https://example.invalid/race".into(),
+                    url: "https://example.invalid/floor".into(),
                     token: String::new(),
                     authentication: None,
                 },
             )
             .await
         });
+        tokio::task::yield_now().await;
+        assert!(s.tasks.try_write().is_err(), "a commit has to wait");
 
-        // Wait for create_config to reach the pause point.
-        hook.paused.notified().await;
-
-        // Sanity: create_config has NOT yet inserted — the config map
-        // must still be empty at this moment.
-        {
-            let pc = s.push_configs.read().await;
-            assert!(
-                pc.is_empty(),
-                "create_config must not have written yet; state: {pc:?}"
-            );
-        }
-
-        // Concurrent commit advances latest_event_sequence to 4
-        // (terminal). The hook is cleared so this call itself does
-        // not re-pause.
-        *s.cas_hook.write().await = None;
-        let terminal = StreamEvent::StatusUpdate {
-            status_update: crate::streaming::StatusUpdatePayload {
-                task_id: task_id.into(),
-                context_id: "ctx-race".into(),
-                status: serde_json::to_value(TaskStatus::new(TaskState::Completed)).unwrap(),
-            },
-        };
-        let (_t, seqs) = s
-            .update_task_status_with_events(
-                tenant,
-                task_id,
-                owner,
-                TaskStatus::new(TaskState::Completed),
-                vec![terminal],
-            )
-            .await
-            .expect("terminal commit");
-        let terminal_seq = seqs[0];
-        assert_eq!(terminal_seq, 4);
-
-        // Release create_config. Its re-read will see seq=4 ≠ 3, retry,
-        // and stamp the config with seq=4.
-        hook.resume.notify_waiters();
-        create_handle
-            .await
-            .expect("join")
-            .expect("create_config eventually succeeds after retry");
-
-        // Proof: the created config is NOT eligible for the terminal
-        // event. Strict less-than: 4 < 4 is false.
-        let eligible = A2aPushNotificationStorage::list_configs_eligible_at_event(
-            &s,
-            tenant,
-            task_id,
-            terminal_seq,
-            None,
-            Some(100),
-        )
-        .await
-        .expect("list eligible");
-        assert!(
-            eligible.configs.is_empty(),
-            "config written concurrently with the terminal commit MUST NOT be eligible \
-             for that terminal event (CAS retry must have advanced its floor); got {:?}",
-            eligible.configs.iter().map(|c| &c.id).collect::<Vec<_>>()
-        );
-
-        // And the config IS actually stored (registered_after_event_sequence = 4).
-        let cfg = A2aPushNotificationStorage::get_config(&s, tenant, task_id, "cfg-race")
-            .await
-            .expect("get");
-        assert!(cfg.is_some(), "config must exist after CAS retry completed");
-        let pc = s.push_configs.read().await;
-        let stored = pc
-            .get(&(tenant.to_string(), task_id.to_string(), "cfg-race".into()))
-            .expect("stored row");
-        assert_eq!(
-            stored.registered_after_event_sequence, terminal_seq,
-            "CAS retry must have re-stamped with the advanced sequence (4), not the stale one (3)"
-        );
+        drop(configs);
+        create.await.expect("join").expect("created");
     }
 }

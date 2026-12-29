@@ -80,7 +80,8 @@ tonic-health = { workspace = true, optional = true }
 
 [dev-dependencies]
 turul-http = { workspace = true, features = ["hyper"] }
-turul-rt = { workspace = true, features = ["tokio"] }
+turul-rt = { workspace = true, features = ["native", "tokio"] }
+turul-rt-native = { workspace = true }
 turul-rt-tokio = { workspace = true, features = ["test-util"] }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

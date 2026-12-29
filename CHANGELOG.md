@@ -20,7 +20,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Behaviour, server:** requests time out after the blocking-send time plus its abort grace plus 10 seconds (45 with the defaults; streams are not cut once their head is sent), and a client that does not read a stream event within 10 seconds is disconnected. A malformed query string is answered with `Invalid query string: …`. A client that disconnects no longer ends the send it started. On Lambda the invocation deadline shortens the blocking-send wait, so the reply arrives before the invocation is stopped.
 - **Behaviour, server:** the HTTP server now limits what `axum::serve` did not: 1024 connections at once (streams included), 30 s each to read request headers, to write, and to finish an unread body, and request bodies of 8 MiB (raised to `max_request_bytes` when that is larger). `http_config` changes these.
 - **Breaking, executors:** `ExecutionContext::cancellation` is `turul_rt_core::CancellationToken` in place of `tokio_util`'s. `is_cancelled` and `cancelled` work as before.
-- **Breaking, custom hosting:** `TaskEventBroker`'s `subscribe`, `notify`, `remove` and `has_channel` are no longer `async`, and `subscribe` returns `TaskEvents` (`changed().await`) in place of a Tokio broadcast receiver.
+- **Breaking, custom hosting:** `TaskEventBroker`'s `subscribe`, `notify` and `has_channel` are no longer `async`, `remove` is gone (a task's entry goes with its last subscriber), and `subscribe` returns `TaskEvents` (`changed().await`) in place of a Tokio broadcast receiver.
 - **Breaking, server:** `A2aServerBuilder::build` and the Lambda builder's `build` must be called on a `turul-rt` runtime (`#[turul_rt::main(backend = "tokio")]` for a self-hosted server). The server's executors and background work run on the runtime current at `build`, which must be the one that serves it, and the background work now starts at `build`, so it runs however the server is served. A zero push reclaim sweep or maintenance interval is rejected.
 - **Breaking, custom hosting:** `AppState` and `SpawnDeps` have a `service: Service` field, `PushDispatcher::new` takes a `Service` as its fourth argument, and `InFlightHandle::new` takes a `Service` in place of a spawned task; start the task with `InFlightHandle::spawn`. `set_spawned` and `take_spawned` are removed. `run_cross_instance_cancel_poller` takes a `Service` after the supervisor, and a `turul_rt_core::CancellationToken` to stop it.
 - **Breaking, client:** `turul-a2a-client` no longer uses `reqwest`. `A2aClient::new` and `A2aClient::discover` take the HTTP transport as a second argument, an `Arc<dyn HttpClient>` from `turul-http`, and run on a `turul-rt` runtime (native, Tokio or WebAssembly). The crate README shows the setup for HTTP, HTTPS and the browser. See ADR-034.
@@ -31,6 +31,10 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Bearer tokens with an unknown or malformed `crit` header, or with `b64: false`, are rejected. JWKS keys whose `alg` is unsupported or contradicts `kty`/`crv` are skipped.
 - MSRV raised from 1.94 to 1.94.1, which current AWS SDK releases require. Builds on exactly Rust 1.94.0 must update.
 - `turul-a2a-patterns`: `jsonschema 0.60 → 0.68`. Skill schema validation picks up upstream correctness fixes, so some malformed schemas that previously loaded are now rejected.
+
+### Fixed
+
+- A stream whose client disconnected kept polling the event store every two seconds until the task next had an event, and every task that had ever been subscribed to stayed in the in-process broker. Both are released when the subscriber goes; the task and its other subscribers go on.
 
 ### Compatibility
 

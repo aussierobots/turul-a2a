@@ -76,6 +76,9 @@
   contract change). §10.8, §10.9 and §10.11 gained tests; the crate
   README now states the `with_push_dispatch_enabled(true)` requirement
   §10.11 asks for.
+- **2026-12-29** — the in-memory `create_config` reads the floor and
+  inserts under one `tasks` read guard, so it has no CAS retry; pinned
+  by `no_commit_lands_while_a_config_is_being_stamped`.
 - **2026-10-22** — §6.3: the two columns are part of the bootstrap
   `CREATE TABLE` statements, not `ALTER TABLE` migrations; pre-existing
   rows are no longer defaulted or backfilled, because stores from

@@ -103,14 +103,12 @@ pub(crate) fn task_event_stream(
             }
 
             tokio::select! {
-                open = events_changed.changed() => {
-                    if !open {
-                        return;
-                    }
-                }
+                () = events_changed.changed() => {}
                 _ = timer.sleep(STORE_POLL_INTERVAL) => {}
                 // The client subscribes again elsewhere and gets a fresh snapshot.
                 _ = closing.cancelled() => return,
+                // The subscriber went away. The task and its other subscribers go on.
+                () = tx.closed() => return,
             }
         }
     });
@@ -278,5 +276,35 @@ mod tests {
         assert_eq!(next_state(&mut stream).await, Some(TaskState::Working));
         assert_eq!(next_state(&mut stream).await, Some(TaskState::AuthRequired));
         assert_still_open(&mut stream, "after AUTH_REQUIRED").await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_subscriber_that_goes_away_releases_the_store() {
+        let store: Arc<dyn A2aEventStore> = Arc::new(InMemoryA2aStorage::new());
+        let broker = TaskEventBroker::new();
+        let (_scope, service) = Service::on(turul_rt_core::RuntimeHandle::current());
+        let snapshot = Task::new("t", TaskStatus::new(TaskState::Working)).with_context_id("c");
+        let mut stream = task_event_stream(
+            &service,
+            Arc::clone(&store),
+            String::new(),
+            "t".into(),
+            snapshot,
+            0,
+            broker.subscribe("t"),
+        );
+        assert_eq!(next_state(&mut stream).await, Some(TaskState::Working));
+
+        drop(stream);
+
+        // Well inside the poll interval: it is the closed stream that ends the producer.
+        tokio::time::timeout(STORE_POLL_INTERVAL / 2, async {
+            while Arc::strong_count(&store) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the producer let go of the store");
+        assert!(!broker.has_channel("t"));
     }
 }

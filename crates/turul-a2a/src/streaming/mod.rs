@@ -10,7 +10,7 @@
 pub(crate) mod task_stream;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use event_listener::Event;
@@ -107,31 +107,43 @@ pub struct TaskEventBroker {
 struct Channel {
     changed: Event,
     version: AtomicU64,
-    removed: AtomicBool,
+    /// Changed only while the broker's map is locked.
+    subscribers: AtomicUsize,
 }
 
 /// One subscriber's view of a task's wake-up signals.
 pub struct TaskEvents {
     channel: Arc<Channel>,
     seen: u64,
+    broker: TaskEventBroker,
+    task_id: String,
+}
+
+impl Drop for TaskEvents {
+    /// The last subscriber takes the task's channel with it.
+    fn drop(&mut self) {
+        let mut channels = self.broker.channels();
+        if self.channel.subscribers.fetch_sub(1, Ordering::SeqCst) == 1
+            && channels
+                .get(&self.task_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.channel))
+        {
+            channels.remove(&self.task_id);
+        }
+    }
 }
 
 impl TaskEvents {
     /// Waits for a notification sent since this subscriber subscribed or
     /// last returned from here, and returns at once if one already was.
-    /// Returns `false` once the task's channel has been removed and every
-    /// notification before that has been taken.
-    pub async fn changed(&mut self) -> bool {
+    pub async fn changed(&mut self) {
         loop {
             // Listen before looking, so that nothing sent in between is lost.
             let listener = self.channel.changed.listen();
             let version = self.channel.version.load(Ordering::SeqCst);
             if version != self.seen {
                 self.seen = version;
-                return true;
-            }
-            if self.channel.removed.load(Ordering::SeqCst) {
-                return false;
+                return;
             }
             listener.await;
         }
@@ -154,9 +166,19 @@ impl TaskEventBroker {
 
     /// Subscribe to wake-up notifications for a task.
     pub fn subscribe(&self, task_id: &str) -> TaskEvents {
-        let channel = Arc::clone(self.channels().entry(task_id.to_string()).or_default());
+        let channel = {
+            let mut channels = self.channels();
+            let channel = Arc::clone(channels.entry(task_id.to_string()).or_default());
+            channel.subscribers.fetch_add(1, Ordering::SeqCst);
+            channel
+        };
         let seen = channel.version.load(Ordering::SeqCst);
-        TaskEvents { channel, seen }
+        TaskEvents {
+            channel,
+            seen,
+            broker: self.clone(),
+            task_id: task_id.to_string(),
+        }
     }
 
     /// Notify subscribers that new event data is available in the store for this task.
@@ -165,15 +187,6 @@ impl TaskEventBroker {
         let channel = self.channels().get(task_id).cloned();
         if let Some(channel) = channel {
             channel.version.fetch_add(1, Ordering::SeqCst);
-            channel.changed.notify(usize::MAX);
-        }
-    }
-
-    /// Remove a task's channel (cleanup after terminal state).
-    pub fn remove(&self, task_id: &str) {
-        let channel = self.channels().remove(task_id);
-        if let Some(channel) = channel {
-            channel.removed.store(true, Ordering::SeqCst);
             channel.changed.notify(usize::MAX);
         }
     }
@@ -205,7 +218,7 @@ mod tests {
 
         broker.notify("task-1");
 
-        assert!(rx.changed().await, "a notification wakes the subscriber");
+        rx.changed().await;
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -216,20 +229,8 @@ mod tests {
         broker.notify("task-2");
         broker.notify("task-2");
 
-        assert!(rx.changed().await);
+        rx.changed().await;
         assert!(futures::poll!(std::pin::pin!(rx.changed())).is_pending());
-    }
-
-    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
-    async fn removing_the_channel_delivers_what_was_sent_then_ends() {
-        let broker = TaskEventBroker::new();
-        let mut rx = broker.subscribe("task-2b");
-
-        broker.notify("task-2b");
-        broker.remove("task-2b");
-
-        assert!(rx.changed().await);
-        assert!(!rx.changed().await);
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -240,8 +241,8 @@ mod tests {
 
         broker.notify("task-3");
 
-        assert!(rx1.changed().await, "Subscriber 1 should be notified");
-        assert!(rx2.changed().await, "Subscriber 2 should be notified");
+        rx1.changed().await;
+        rx2.changed().await;
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -252,13 +253,15 @@ mod tests {
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
-    async fn remove_cleans_up_channel() {
+    async fn the_last_subscriber_takes_the_channel_with_it() {
         let broker = TaskEventBroker::new();
-        let _rx = broker.subscribe("task-5");
-        assert!(broker.has_channel("task-5"));
+        let first = broker.subscribe("task-6");
+        let second = broker.subscribe("task-6");
 
-        broker.remove("task-5");
-        assert!(!broker.has_channel("task-5"));
+        drop(first);
+        assert!(broker.has_channel("task-6"), "the other still listens");
+        drop(second);
+        assert!(!broker.has_channel("task-6"));
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -270,7 +273,7 @@ mod tests {
         // Notify only task-a
         broker.notify("task-a");
 
-        assert!(rx_a.changed().await, "task-a subscriber should be notified");
+        rx_a.changed().await;
 
         // task-b has nothing, so waiting on it outlasts a short timeout.
         let result =

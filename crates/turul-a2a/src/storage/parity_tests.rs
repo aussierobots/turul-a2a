@@ -5142,9 +5142,8 @@ pub async fn test_config_registered_at_or_after_event_not_eligible(
 ///
 /// NOTE: this test covers only the simple sequential ordering and
 /// does NOT exercise the interleaving race between `create_config`'s
-/// CAS read and CAS write. The interleaving case is pinned by
-/// `test_create_config_cas_retries_under_interleaving` (in-memory
-/// backend only, with a test instrumentation hook). For SQL and
+/// CAS read and CAS write. The in-memory backend pins it with
+/// `no_commit_lands_while_a_config_is_being_stamped`. For SQL and
 /// DynamoDB, the CAS race is protected by their native transaction
 /// mechanisms — SQLite's conditional UPDATE detection, PostgreSQL's
 /// SERIALIZABLE isolation with SQLSTATE 40001 retry, DynamoDB's
