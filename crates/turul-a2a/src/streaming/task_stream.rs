@@ -80,6 +80,11 @@ pub(crate) fn task_event_stream(
             return;
         }
         let mut last_seq = sequence;
+        // Made once, so that a turn woken by an event arms no timer and
+        // registers no further waiter.
+        let mut poll_due = std::pin::pin!(timer.sleep(STORE_POLL_INTERVAL));
+        let mut shutting_down = std::pin::pin!(closing.cancelled());
+        let mut subscriber_gone = std::pin::pin!(tx.closed());
 
         loop {
             let events = match event_store
@@ -103,11 +108,12 @@ pub(crate) fn task_event_stream(
 
             tokio::select! {
                 () = events_changed.changed() => {}
-                _ = timer.sleep(STORE_POLL_INTERVAL) => {}
+                // For events committed by another instance, which wake nothing here.
+                _ = &mut poll_due => poll_due.set(timer.sleep(STORE_POLL_INTERVAL)),
                 // The client subscribes again elsewhere and gets a fresh snapshot.
-                _ = closing.cancelled() => return,
+                _ = &mut shutting_down => return,
                 // The subscriber went away. The task and its other subscribers go on.
-                () = tx.closed() => return,
+                () = &mut subscriber_gone => return,
             }
         }
     });

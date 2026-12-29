@@ -1321,7 +1321,7 @@ impl A2aServer {
     /// Stop a server whose [`handler`](Self::handler) an application hosts. New messages are
     /// refused and open streams end at once. Sends and executors then have `grace` to
     /// finish; what remains is cancelled, then aborted, and its task is failed. The
-    /// background work stops last. A tonic server built on [`Self::grpc_router`] is the
+    /// background work stops last. A tonic server built on `grpc_router` is the
     /// application's to stop, after this returns.
     pub async fn shutdown(self, grace: Duration) {
         self.state.service.close();
