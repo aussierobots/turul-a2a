@@ -28,7 +28,10 @@ grpc = ["dep:tonic", "dep:tonic-prost", "dep:tonic-types", "turul-a2a-proto/grpc
 [dependencies]
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
-reqwest = { workspace = true, features = ["stream"] }
+turul-http = { workspace = true }
+turul-rt-core = { workspace = true }
+turul-sse = { workspace = true, features = ["stream"] }
+url = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -42,11 +45,18 @@ tonic-types = { workspace = true, optional = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 uuid = { workspace = true, features = ["js"] }
 
-# Native-only: tokio and wiremock do not build for wasm32.
+[dev-dependencies]
+turul-rt = { workspace = true }
+
+# Native-only: neither sockets nor wiremock build for wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+turul-http = { workspace = true, features = ["hyper"] }
+turul-rt = { workspace = true, features = ["native", "tokio"] }
+turul-rt-native = { workspace = true }
+turul-rt-tokio = { workspace = true }
 wiremock = { workspace = true }
 static_assertions = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+turul-http = { workspace = true, features = ["fetch"] }
 wasm-bindgen-test = { workspace = true }

@@ -14,6 +14,10 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking, client:** `turul-a2a-client` no longer uses `reqwest`. `A2aClient::new` and `A2aClient::discover` take the HTTP transport as a second argument, an `Arc<dyn HttpClient>` from `turul-http`, and run on a `turul-rt` runtime (native, Tokio or WebAssembly). The crate README shows the setup for HTTP, HTTPS and the browser. See ADR-034.
+- **Breaking, client:** a call now times out after 60 seconds (a streaming call until its response head), and a reply or a single stream event may be at most 64 MiB. Change them with `with_timeout` and `with_max_response_bytes`. Redirects are not followed (except on WebAssembly, where `fetch` follows them), proxy environment variables are not read, credentials in the base URL are refused, and a stream event cut off by the end of the stream is dropped.
+- **Client limitation:** no TCP keepalive is set, so a stream on a connection that dies silently waits until you stop it.
+- **Breaking, client errors:** `A2aClientError::Request` holds a `turul_http::HttpError` (match `HttpError::Timeout` instead of calling `is_timeout()`). `Json` is now `Decode`, `Sse` is now `Stream`, and `StreamClosed` is removed.
 - **Breaking, bearer auth:** `turul-a2a-auth` requires `turul-jwt-validator 0.4` (was 0.3). `BearerMiddleware::new` takes that crate's `JwtValidator`, so if you build one, move your own `turul-jwt-validator` requirement to `"0.4"` in the same update. `JwtValidator::with_algorithms` now takes `turul_jwt_validator::Algorithm` instead of the `jsonwebtoken` type.
 - Bearer tokens with an unknown or malformed `crit` header, or with `b64: false`, are rejected. JWKS keys whose `alg` is unsupported or contradicts `kty`/`crv` are skipped.
 - MSRV raised from 1.94 to 1.94.1, which current AWS SDK releases require. Builds on exactly Rust 1.94.0 must update.
@@ -22,7 +26,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Compatibility
 
 - Move every `turul-a2a*` crate you depend on to 0.3 together; 0.2 and 0.3 types do not mix.
-- Adopters who do not use `BearerMiddleware` need no code change.
+- Server code that does not use `BearerMiddleware` needs no code change. Every use of `A2aClient` does.
 - If you set `default-features = false` on `turul-a2a-auth`, which previously had no effect, you must now enable `aws_lc_rs` or `rust_crypto`, even if you only use API keys.
 - An application that enables both the `aws_lc_rs` and `rust_crypto` backends of `jsonwebtoken` must install one at startup, or the first token validation panics. See the `turul-a2a-auth` README. This also affects earlier releases.
 

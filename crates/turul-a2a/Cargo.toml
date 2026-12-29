@@ -74,6 +74,9 @@ tonic-reflection = { workspace = true, optional = true }
 tonic-health = { workspace = true, optional = true }
 
 [dev-dependencies]
+turul-http = { workspace = true, features = ["hyper"] }
+turul-rt = { workspace = true, features = ["tokio"] }
+turul-rt-tokio = { workspace = true, features = ["test-util"] }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 http-body-util = { workspace = true }

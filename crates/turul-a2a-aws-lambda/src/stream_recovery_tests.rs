@@ -224,7 +224,7 @@ async fn receiver(posts: u64) -> MockServer {
 
 // ---------- Release-gate tests ----------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_success_path_fires_one_post_and_no_batch_failures() {
     // a valid INSERT triggers redispatch; dispatcher
     // fans out to the registered config; exactly one POST fires; no
@@ -259,7 +259,7 @@ async fn stream_success_path_fires_one_post_and_no_batch_failures() {
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_deleted_task_returns_success_and_deletes_marker() {
     // Task deleted between marker write and stream delivery → delete
     // marker, return success (NO BatchItemFailure).
@@ -304,7 +304,7 @@ async fn stream_deleted_task_returns_success_and_deletes_marker() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_transient_storage_error_surfaces_batch_item_failure() {
     // transient storage error → BatchItemFailure
     // identified by the record's SequenceNumber.
@@ -444,7 +444,7 @@ async fn stream_transient_storage_error_surfaces_batch_item_failure() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_unparseable_new_image_surfaces_batch_item_failure() {
     // malformed NEW_IMAGE → BatchItemFailure.
     let (_storage, dispatcher, _delivery) = build_stack().await;
@@ -459,7 +459,7 @@ async fn stream_unparseable_new_image_surfaces_batch_item_failure() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_non_insert_records_are_skipped() {
     // MODIFY / REMOVE records are skipped silently.
     let mock = receiver(0).await;
@@ -488,7 +488,7 @@ async fn stream_non_insert_records_are_skipped() {
     assert_eq!(mock.received_requests().await.unwrap().len(), 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_duplicate_inserts_produce_exactly_one_post() {
     // Duplicate stream records for the same (tenant, task_id,
     // event_sequence) — claim fencing yields exactly one POST.
@@ -522,7 +522,7 @@ async fn stream_duplicate_inserts_produce_exactly_one_post() {
     drop(mock);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_and_scheduler_racing_on_one_marker_post_once() {
     // The stream worker and the scheduled sweep pick up the same
     // marker at the same moment. Claim fencing lets exactly one of them

@@ -1,17 +1,49 @@
 //! Client integration tests with wiremock mock server.
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures::StreamExt;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use turul_a2a_client::{A2aClient, ClientAuth, ListTasksParams};
+use turul_a2a_client::{
+    A2aClient, A2aClientError, ClientAuth, HttpClient, HttpError, ListTasksParams,
+};
+use turul_http::{BodyError, TcpConnector, hyper::Client};
+use turul_rt::net::Net;
+
+/// Runs each of these tests on the native and on the Tokio backend.
+macro_rules! on_both_backends {
+    ($($name:ident),* $(,)?) => {$(
+        mod $name {
+            #[turul_rt::test(runtime = turul_rt_native::Runtime)]
+            async fn native() {
+                super::$name().await;
+            }
+
+            #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+            async fn tokio() {
+                super::$name().await;
+            }
+        }
+    )*};
+}
+
+fn http() -> Arc<dyn HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
+}
 
 // =========================================================
 // Discovery
 // =========================================================
 
-#[tokio::test]
 async fn discover_fetches_agent_card() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -29,12 +61,11 @@ async fn discover_fetches_agent_card() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::discover(&server.uri()).await.unwrap();
+    let client = A2aClient::discover(server.uri(), http()).await.unwrap();
     let card = client.agent_card().unwrap();
     assert_eq!(card.name, "Test Agent");
 }
 
-#[tokio::test]
 async fn discover_handles_server_error() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -43,7 +74,7 @@ async fn discover_handles_server_error() {
         .mount(&server)
         .await;
 
-    let result = A2aClient::discover(&server.uri()).await;
+    let result = A2aClient::discover(server.uri(), http()).await;
     assert!(result.is_err());
 }
 
@@ -51,7 +82,6 @@ async fn discover_handles_server_error() {
 // SendMessage — returns SendMessageResponse, not raw Task
 // =========================================================
 
-#[tokio::test]
 async fn send_message_returns_send_message_response() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -69,7 +99,7 @@ async fn send_message_returns_send_message_response() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let request = turul_a2a_proto::SendMessageRequest {
         tenant: String::new(),
         message: Some(turul_a2a_proto::Message {
@@ -100,7 +130,6 @@ async fn send_message_returns_send_message_response() {
 // GetTask
 // =========================================================
 
-#[tokio::test]
 async fn get_task_returns_task() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -115,12 +144,11 @@ async fn get_task_returns_task() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let task = client.get_task("task-42", None).await.unwrap();
     assert_eq!(task.id(), "task-42");
 }
 
-#[tokio::test]
 async fn get_task_not_found_returns_a2a_error() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -139,13 +167,12 @@ async fn get_task_not_found_returns_a2a_error() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let err = client.get_task("nonexistent", None).await.unwrap_err();
     assert_eq!(err.status(), Some(404));
     assert_eq!(err.reason(), Some("TASK_NOT_FOUND"));
 }
 
-#[tokio::test]
 async fn error_reason_comes_from_the_error_info_detail_only() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -178,7 +205,7 @@ async fn error_reason_comes_from_the_error_info_detail_only() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let err = client.get_task("t-1", None).await.unwrap_err();
     assert_eq!(err.reason(), Some("TASK_NOT_FOUND"));
     let err = client.get_task("t-2", None).await.unwrap_err();
@@ -194,7 +221,6 @@ async fn error_reason_comes_from_the_error_info_detail_only() {
 // CancelTask — TaskNotCancelable error parsing
 // =========================================================
 
-#[tokio::test]
 async fn cancel_terminal_task_returns_task_not_cancelable_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -213,7 +239,7 @@ async fn cancel_terminal_task_returns_task_not_cancelable_error() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let err = client.cancel_task("completed-task").await.unwrap_err();
     assert_eq!(err.status(), Some(400));
     assert_eq!(err.reason(), Some("TASK_NOT_CANCELABLE"));
@@ -223,7 +249,6 @@ async fn cancel_terminal_task_returns_task_not_cancelable_error() {
 // ListTasks — pagination
 // =========================================================
 
-#[tokio::test]
 async fn list_tasks_with_pagination() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -238,7 +263,7 @@ async fn list_tasks_with_pagination() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let response = client
         .list_tasks(&ListTasksParams::default())
         .await
@@ -252,7 +277,6 @@ async fn list_tasks_with_pagination() {
 // Auth — Bearer token sent
 // =========================================================
 
-#[tokio::test]
 async fn bearer_auth_sends_authorization_header() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -265,14 +289,14 @@ async fn bearer_auth_sends_authorization_header() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri()).with_auth(ClientAuth::Bearer("my-jwt-token".into()));
+    let client =
+        A2aClient::new(server.uri(), http()).with_auth(ClientAuth::Bearer("my-jwt-token".into()));
     client
         .list_tasks(&ListTasksParams::default())
         .await
         .unwrap();
 }
 
-#[tokio::test]
 async fn api_key_auth_sends_custom_header() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -285,7 +309,7 @@ async fn api_key_auth_sends_custom_header() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri()).with_auth(ClientAuth::ApiKey {
+    let client = A2aClient::new(server.uri(), http()).with_auth(ClientAuth::ApiKey {
         header: "X-API-Key".into(),
         key: "secret-key".into(),
     });
@@ -299,7 +323,6 @@ async fn api_key_auth_sends_custom_header() {
 // Tenant prefixing
 // =========================================================
 
-#[tokio::test]
 async fn tenant_prefix_applied_to_routes() {
     let server = MockServer::start().await;
     // Expect the tenant-prefixed path
@@ -312,14 +335,13 @@ async fn tenant_prefix_applied_to_routes() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri()).with_tenant("acme");
+    let client = A2aClient::new(server.uri(), http()).with_tenant("acme");
     client
         .list_tasks(&ListTasksParams::default())
         .await
         .unwrap();
 }
 
-#[tokio::test]
 async fn tenant_prefix_on_send_message() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -331,7 +353,7 @@ async fn tenant_prefix_on_send_message() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri()).with_tenant("my-tenant");
+    let client = A2aClient::new(server.uri(), http()).with_tenant("my-tenant");
     let request = turul_a2a_proto::SendMessageRequest {
         tenant: String::new(),
         message: Some(turul_a2a_proto::Message {
@@ -354,7 +376,6 @@ async fn tenant_prefix_on_send_message() {
 // A2A-Version header always sent
 // =========================================================
 
-#[tokio::test]
 async fn a2a_version_header_sent_on_all_requests() {
     let server = MockServer::start().await;
     // This mock only matches if a2a-version is present
@@ -368,7 +389,7 @@ async fn a2a_version_header_sent_on_all_requests() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     client.get_task("check-version", None).await.unwrap();
 }
 
@@ -534,7 +555,6 @@ fn hello() -> turul_a2a_proto::SendMessageRequest {
     turul_a2a_client::MessageBuilder::new().text("hi").build()
 }
 
-#[tokio::test]
 async fn a2a_version_header_sent_on_every_request_kind() {
     let server = MockServer::start().await;
     let task = json!({"id": "t-1", "status": {"state": "TASK_STATE_WORKING"}});
@@ -601,7 +621,7 @@ async fn a2a_version_header_sent_on_every_request_kind() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::discover(server.uri()).await.unwrap();
+    let client = A2aClient::discover(server.uri(), http()).await.unwrap();
     client.send_message(hello()).await.unwrap();
     client.send_streaming_message_raw(hello()).await.unwrap();
     client.get_task("t-1", None).await.unwrap();
@@ -637,7 +657,6 @@ async fn a2a_version_header_sent_on_every_request_kind() {
     }
 }
 
-#[tokio::test]
 async fn list_tasks_sends_every_param_as_camel_case_query() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -648,7 +667,7 @@ async fn list_tasks_sends_every_param_as_camel_case_query() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let params = ListTasksParams {
         context_id: Some("ctx-1".into()),
         status: Some("TASK_STATE_WORKING".into()),
@@ -676,7 +695,6 @@ async fn list_tasks_sends_every_param_as_camel_case_query() {
     assert_eq!(query_pairs(&received[0]), expected);
 }
 
-#[tokio::test]
 async fn list_tasks_default_params_send_no_query() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -686,7 +704,7 @@ async fn list_tasks_default_params_send_no_query() {
         })))
         .mount(&server)
         .await;
-    A2aClient::new(server.uri())
+    A2aClient::new(server.uri(), http())
         .list_tasks(&ListTasksParams::default())
         .await
         .unwrap();
@@ -694,7 +712,6 @@ async fn list_tasks_default_params_send_no_query() {
     assert_eq!(received[0].url.query(), None);
 }
 
-#[tokio::test]
 async fn task_and_config_ids_are_percent_encoded_in_paths() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -702,7 +719,7 @@ async fn task_and_config_ids_are_percent_encoded_in_paths() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri()).with_tenant("ten ant");
+    let client = A2aClient::new(server.uri(), http()).with_tenant("ten ant");
     client.get_push_config("a b/c?d#e", "c/d%").await.unwrap();
 
     let received = server.received_requests().await.unwrap();
@@ -713,7 +730,6 @@ async fn task_and_config_ids_are_percent_encoded_in_paths() {
     assert_eq!(received[0].url.query(), None);
 }
 
-#[tokio::test]
 async fn create_push_config_posts_config_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -723,7 +739,7 @@ async fn create_push_config_posts_config_body() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let created = client
         .create_push_config("t-9", "https://hook.example/cb", "tok")
         .await
@@ -738,7 +754,6 @@ async fn create_push_config_posts_config_body() {
     assert_eq!(body["token"], "tok");
 }
 
-#[tokio::test]
 async fn list_push_configs_sends_page_params_and_reads_next_token() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -750,7 +765,7 @@ async fn list_push_configs_sends_page_params_and_reads_next_token() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let page = client
         .list_push_configs("t-9", Some(1), Some("page-1"))
         .await
@@ -769,7 +784,6 @@ async fn list_push_configs_sends_page_params_and_reads_next_token() {
     );
 }
 
-#[tokio::test]
 async fn list_push_configs_last_page_has_no_next_token() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -779,7 +793,7 @@ async fn list_push_configs_last_page_has_no_next_token() {
         })))
         .mount(&server)
         .await;
-    let page = A2aClient::new(server.uri())
+    let page = A2aClient::new(server.uri(), http())
         .list_push_configs("t-9", None, None)
         .await
         .unwrap();
@@ -787,7 +801,6 @@ async fn list_push_configs_last_page_has_no_next_token() {
     assert_eq!(page.next_page_token, None);
 }
 
-#[tokio::test]
 async fn get_and_delete_push_config_use_item_path() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -802,14 +815,13 @@ async fn get_and_delete_push_config_use_item_path() {
         .mount(&server)
         .await;
 
-    let client = A2aClient::new(server.uri());
+    let client = A2aClient::new(server.uri(), http());
     let cfg = client.get_push_config("t-9", "cfg-1").await.unwrap();
     assert_eq!(cfg.id(), "cfg-1");
     assert_eq!(cfg.url(), "https://hook.example/cb");
     client.delete_push_config("t-9", "cfg-1").await.unwrap();
 }
 
-#[tokio::test]
 async fn push_config_error_surfaces_reason() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -828,10 +840,296 @@ async fn push_config_error_surfaces_reason() {
         })))
         .mount(&server)
         .await;
-    let err = A2aClient::new(server.uri())
+    let err = A2aClient::new(server.uri(), http())
         .get_push_config("t-9", "missing")
         .await
         .unwrap_err();
     assert_eq!(err.status(), Some(404));
     assert_eq!(err.reason(), Some("TASK_NOT_FOUND"));
 }
+
+// =========================================================
+// Limits, timeouts and connections, against servers written by hand
+// =========================================================
+
+/// Reads one request, which has no body. Returns whether there was one.
+fn read_request(stream: &mut TcpStream) -> bool {
+    let (mut head, mut byte) = (Vec::new(), [0]);
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Answers one request with `parts`, each after its delay, then holds the connection until the client closes it.
+fn serve_parts(parts: Vec<(Duration, String)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        for (delay, part) in parts {
+            std::thread::sleep(delay);
+            if stream.write_all(part.as_bytes()).is_err() {
+                return;
+            }
+        }
+        read_request(&mut stream);
+    });
+    url
+}
+
+const EVENT_STREAM: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+
+fn soon(part: impl Into<String>) -> (Duration, String) {
+    (Duration::ZERO, part.into())
+}
+
+async fn a_reply_larger_than_the_limit_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(2048)))
+        .mount(&server)
+        .await;
+    let error = A2aClient::new(server.uri(), http())
+        .with_max_response_bytes(1024)
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            A2aClientError::Request(HttpError::Body(BodyError::TooLarge { limit: 1024 }))
+        ),
+        "{error:?}"
+    );
+}
+
+async fn a_server_that_never_answers_times_out() {
+    let error = A2aClient::new(serve_parts(vec![]), http())
+        .with_timeout(Some(Duration::from_millis(50)))
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::Timeout)),
+        "{error:?}"
+    );
+}
+
+async fn a_body_that_stalls_times_out() {
+    let head = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\n{";
+    let error = A2aClient::new(serve_parts(vec![soon(head)]), http())
+        .with_timeout(Some(Duration::from_millis(50)))
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::Timeout)),
+        "{error:?}"
+    );
+}
+
+async fn an_error_whose_body_stalls_keeps_its_status() {
+    let head = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 10\r\n\r\n{";
+    let error = A2aClient::new(serve_parts(vec![soon(head)]), http())
+        .with_timeout(Some(Duration::from_millis(50)))
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(503));
+}
+
+async fn a_stream_outlives_the_timeout() {
+    let url = serve_parts(vec![
+        soon(EVENT_STREAM),
+        soon("data: 1\n\n"),
+        (Duration::from_millis(150), "data: 2\n\n".into()),
+    ]);
+    let mut events = A2aClient::new(url, http())
+        .with_timeout(Some(Duration::from_millis(50)))
+        .subscribe_to_task_raw("t-1")
+        .await
+        .unwrap();
+    assert_eq!(events.next().await.unwrap().unwrap().data, json!(1));
+    assert_eq!(events.next().await.unwrap().unwrap().data, json!(2));
+}
+
+async fn a_two_mebibyte_event_arrives_whole() {
+    let text = "x".repeat(2 << 20);
+    let url = serve_parts(vec![
+        soon(EVENT_STREAM),
+        soon(format!("data: \"{text}\"\n\n")),
+    ]);
+    let mut events = A2aClient::new(url, http())
+        .subscribe_to_task_raw("t-1")
+        .await
+        .unwrap();
+    assert_eq!(events.next().await.unwrap().unwrap().data, json!(text));
+}
+
+async fn two_clients_share_one_connection_pool() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                while read_request(&mut stream) {
+                    let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+                    if stream.write_all(answer.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let http = http();
+    for tenant in ["alpha", "beta"] {
+        let client = A2aClient::new(url.as_str(), Arc::clone(&http)).with_tenant(tenant);
+        client.get_task_proto("t-1", None).await.unwrap();
+        client.delete_push_config("t-1", "c-1").await.unwrap();
+    }
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+}
+
+async fn a_credential_no_header_can_carry_is_refused() {
+    let error = A2aClient::new("http://127.0.0.1:1", http())
+        .with_auth(ClientAuth::Bearer("two\nlines".into()))
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::InvalidRequest(_))),
+        "{error:?}"
+    );
+}
+
+/// A transport that must not be reached.
+struct Never;
+impl HttpClient for Never {
+    fn send(
+        &self,
+        _: turul_http::Request<turul_http::Body>,
+        _: turul_http::SendOptions,
+    ) -> turul_rt::BoxFuture<'static, Result<turul_http::Response<turul_http::Body>, HttpError>>
+    {
+        panic!("nothing may be sent")
+    }
+}
+
+#[test]
+fn a_timeout_outside_a_runtime_is_an_error() {
+    let client = A2aClient::new("http://127.0.0.1:1", Arc::new(Never));
+    let error = futures::executor::block_on(client.get_task("t-1", None)).unwrap_err();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::InvalidRequest(_))),
+        "{error:?}"
+    );
+}
+
+/// A transport that answers every request with `Cancelled`.
+struct Refusing;
+impl HttpClient for Refusing {
+    fn send(
+        &self,
+        _: turul_http::Request<turul_http::Body>,
+        _: turul_http::SendOptions,
+    ) -> turul_rt::BoxFuture<'static, Result<turul_http::Response<turul_http::Body>, HttpError>>
+    {
+        Box::pin(async { Err(HttpError::Cancelled) })
+    }
+}
+
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn a_client_made_on_a_runtime_times_calls_from_a_task_that_has_none() {
+    let client = A2aClient::new("http://127.0.0.1:1", Arc::new(Refusing));
+    let error = std::thread::spawn(move || {
+        futures::executor::block_on(client.get_task("t-1", None)).unwrap_err()
+    })
+    .join()
+    .unwrap();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::Cancelled)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_client_prints_no_credential() {
+    let client = A2aClient::new("http://a.example", Arc::new(Never))
+        .with_auth(ClientAuth::Bearer("hidden".into()));
+    assert!(!format!("{client:?}").contains("hidden"));
+}
+
+#[test]
+fn a_client_prints_no_password_from_its_base_url() {
+    let client = A2aClient::new("http://user:hidden@a.example", Arc::new(Never));
+    let printed = format!("{client:?}");
+    assert!(!printed.contains("hidden"), "{printed}");
+    assert!(printed.contains("a.example"), "{printed}");
+}
+
+async fn a_base_url_with_credentials_is_refused() {
+    let error = A2aClient::new("http://user:pass@127.0.0.1:1", Arc::new(Never))
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::InvalidRequest(_))),
+        "{error:?}"
+    );
+}
+
+async fn a_timeout_beyond_the_clock_bounds_nothing() {
+    let error = A2aClient::new("http://127.0.0.1:1", http())
+        .with_timeout(Some(Duration::MAX))
+        .get_task("t-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, A2aClientError::Request(HttpError::Connect(_))),
+        "{error:?}"
+    );
+}
+
+on_both_backends!(
+    discover_fetches_agent_card,
+    discover_handles_server_error,
+    send_message_returns_send_message_response,
+    get_task_returns_task,
+    get_task_not_found_returns_a2a_error,
+    error_reason_comes_from_the_error_info_detail_only,
+    cancel_terminal_task_returns_task_not_cancelable_error,
+    list_tasks_with_pagination,
+    bearer_auth_sends_authorization_header,
+    api_key_auth_sends_custom_header,
+    tenant_prefix_applied_to_routes,
+    tenant_prefix_on_send_message,
+    a2a_version_header_sent_on_all_requests,
+    a2a_version_header_sent_on_every_request_kind,
+    list_tasks_sends_every_param_as_camel_case_query,
+    list_tasks_default_params_send_no_query,
+    task_and_config_ids_are_percent_encoded_in_paths,
+    create_push_config_posts_config_body,
+    list_push_configs_sends_page_params_and_reads_next_token,
+    list_push_configs_last_page_has_no_next_token,
+    get_and_delete_push_config_use_item_path,
+    push_config_error_surfaces_reason,
+    a_reply_larger_than_the_limit_is_an_error,
+    a_server_that_never_answers_times_out,
+    a_body_that_stalls_times_out,
+    an_error_whose_body_stalls_keeps_its_status,
+    a_stream_outlives_the_timeout,
+    a_two_mebibyte_event_arrives_whole,
+    two_clients_share_one_connection_pool,
+    a_credential_no_header_can_carry_is_refused,
+    a_base_url_with_credentials_is_refused,
+    a_timeout_beyond_the_clock_bounds_nothing,
+);

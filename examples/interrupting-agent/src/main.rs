@@ -11,7 +11,7 @@
 use interrupting_agent::FlightBookingExecutor;
 use turul_a2a::A2aServer;
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-20
-- **Related:** ADR-014 (gRPC transport)
+- **Related:** ADR-014 (gRPC transport), ADR-034 (transport and runtime)
 
 ## Context
 
@@ -12,14 +12,14 @@ Callers running in a browser, or in a JavaScript runtime such as Node, need an A
 2. `uuid` needs a randomness source on `wasm32-unknown-unknown`, and that target has no OS RNG.
 3. `SseStream` and `TypedSseStream` box a `dyn Stream + Send`. reqwest's wasm body stream is backed by a JS `ReadableStream`, which is not `Send`.
 
-The client spawns no tasks and uses no timers or clocks, so it needs no runtime abstraction.
+The client spawns no tasks. It reads a clock only for its timeout.
 
 ## Decision
 
-1. **Target.** `wasm32-unknown-unknown` on a JavaScript host. reqwest 0.13 picks its `fetch` backend for wasm32, so the HTTP+JSON client and SSE streaming work unchanged. No new feature is added; dependencies are gated by `cfg(target_arch)`.
-2. **No runtime dependency.** `tokio` moves to native-only dev-dependencies, together with `wiremock`.
+1. **Target.** `wasm32-unknown-unknown` on a JavaScript host. The application passes `turul_http::fetch::FetchClient`, so the HTTP+JSON client and SSE streaming are the same code as on native targets. No feature of this crate is needed.
+2. **Runtime.** The client depends on the contract `turul-rt-core` and on no backend. On wasm the runtime is the host's event loop; the application makes it the default so that the timeout has a clock. `wiremock` and the native backends are native-only dev-dependencies.
 3. **Randomness.** On `cfg(all(target_arch = "wasm32", target_os = "unknown"))`, `uuid` is built with its `js` feature (the JS crypto API).
-4. **Stream bound.** The crate-private `BoxedStream<T>` alias in `sse.rs` is the one definition of the boxed event stream behind both public stream types. It is `Send` on native targets and drops `Send` on wasm32. `sse_events` states no `Send` bound; the compiler infers it from the byte stream. Native public types keep `Send`.
+4. **Stream bound.** The crate-private `BoxedStream<T>` alias in `sse.rs` is the one definition of the boxed event stream behind both public stream types. It is `Send` on native targets and drops `Send` on wasm32. Native public types keep `Send`.
 5. **gRPC is native-only.** tonic's transport and its dependencies (`mio`, `socket2`) do not build for wasm32, so `--features grpc` fails to compile on wasm32. A `compile_error!` in this crate would never be reached, because dependencies build first.
 6. **CORS is out of scope.** A browser calling a server on another origin needs CORS response headers. The server framework does not send them; adopters add a CORS layer to the router, or a gateway in front of it. Adding CORS to the framework is a separate decision.
 
@@ -29,10 +29,10 @@ The client spawns no tasks and uses no timers or clocks, so it needs no runtime 
 
 ## Consequences
 
-- Native adopters see no API or behaviour change.
 - On wasm, the stream types are not `Send`.
 - A browser test (headless Firefox) is not part of the gate. It would need a CORS-enabled fixture.
 
 ## Revision log
 
 - 2026-11-20: Accepted.
+- 2026-12-29: The transport is turul-http and is passed in by the application; the timeout needs a runtime. Before, reqwest chose its `fetch` backend and the client used no clock.

@@ -115,7 +115,7 @@ async fn jsonrpc_call(router: axum::Router, body: &str) -> (u16, serde_json::Val
 // JSON-RPC framework errors
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn invalid_json_returns_parse_error() {
     let router = build_router(test_state());
     let (_, body) = jsonrpc_call(router, "not valid json{{{").await;
@@ -124,7 +124,7 @@ async fn invalid_json_returns_parse_error() {
     assert!(body["id"].is_null());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn missing_jsonrpc_field_returns_invalid_request() {
     let router = build_router(test_state());
     let req = serde_json::json!({"method": "GetTask", "id": 1}).to_string();
@@ -132,7 +132,7 @@ async fn missing_jsonrpc_field_returns_invalid_request() {
     assert_eq!(body["error"]["code"], -32600);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn wrong_jsonrpc_version_returns_invalid_request() {
     let router = build_router(test_state());
     let req = serde_json::json!({"jsonrpc": "1.0", "method": "GetTask", "id": 1}).to_string();
@@ -140,7 +140,7 @@ async fn wrong_jsonrpc_version_returns_invalid_request() {
     assert_eq!(body["error"]["code"], -32600);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn missing_method_returns_invalid_request() {
     let router = build_router(test_state());
     let req = serde_json::json!({"jsonrpc": "2.0", "id": 1}).to_string();
@@ -148,7 +148,7 @@ async fn missing_method_returns_invalid_request() {
     assert_eq!(body["error"]["code"], -32600);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unknown_method_returns_method_not_found() {
     let router = build_router(test_state());
     let req = jsonrpc_request("NonExistentMethod", serde_json::json!({}), 1);
@@ -161,7 +161,7 @@ async fn unknown_method_returns_method_not_found() {
 // SendMessage via JSON-RPC — exact method name, response shape
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_returns_send_message_response() {
     let router = build_router(test_state());
     let params = serde_json::json!({
@@ -187,7 +187,7 @@ async fn send_message_returns_send_message_response() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_with_tenant_in_params() {
     let state = test_state();
     let params = serde_json::json!({
@@ -237,7 +237,7 @@ async fn send_message_with_tenant_in_params() {
 // GetTask via JSON-RPC
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_via_jsonrpc() {
     let state = test_state();
 
@@ -262,7 +262,7 @@ async fn get_task_via_jsonrpc() {
     assert_eq!(body["result"]["id"].as_str().unwrap(), task_id);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_not_found_returns_a2a_error_with_error_info() {
     let router = build_router(test_state());
     let params = serde_json::json!({"id": "nonexistent"});
@@ -282,7 +282,7 @@ async fn get_task_not_found_returns_a2a_error_with_error_info() {
 // ListTasks via JSON-RPC
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_via_jsonrpc() {
     let router = build_router(test_state());
     let params = serde_json::json!({});
@@ -300,7 +300,7 @@ async fn list_tasks_via_jsonrpc() {
 // CancelTask via JSON-RPC — TaskNotCancelable maps to -32002
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_completed_task_returns_not_cancelable_error() {
     let state = test_state();
 
@@ -331,7 +331,7 @@ async fn cancel_completed_task_returns_not_cancelable_error() {
 // GetExtendedAgentCard via JSON-RPC
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_extended_agent_card_not_configured() {
     let router = build_router(test_state());
     let params = serde_json::json!({});
@@ -346,7 +346,7 @@ async fn get_extended_agent_card_not_configured() {
 // JSON-RPC response preserves request id
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn response_preserves_request_id() {
     let router = build_router(test_state());
     let req = jsonrpc_request("ListTasks", serde_json::json!({}), 42);
@@ -354,7 +354,7 @@ async fn response_preserves_request_id() {
     assert_eq!(body["id"], 42);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn string_id_preserved() {
     let router = build_router(test_state());
     let req = serde_json::json!({
@@ -372,7 +372,7 @@ async fn string_id_preserved() {
 // Notifications (no id) must not receive a response
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn notification_without_id_returns_empty_body() {
     let router = build_router(test_state());
     // JSON-RPC 2.0: request without "id" is a notification — server must not reply
@@ -399,7 +399,7 @@ async fn notification_without_id_returns_empty_body() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn notification_error_still_suppressed() {
     let router = build_router(test_state());
     // Notification that would produce an error — still must not reply
@@ -429,7 +429,7 @@ async fn notification_error_still_suppressed() {
 // Non-object params must be rejected as invalid params
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn array_params_returns_invalid_params() {
     let router = build_router(test_state());
     let req_body = serde_json::json!({
@@ -446,7 +446,7 @@ async fn array_params_returns_invalid_params() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scalar_params_returns_invalid_params() {
     let router = build_router(test_state());
     let req_body = serde_json::json!({
@@ -463,7 +463,7 @@ async fn scalar_params_returns_invalid_params() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn null_params_treated_as_empty_object() {
     let router = build_router(test_state());
     // null params should be treated as {} (no params), not rejected
@@ -485,7 +485,7 @@ async fn null_params_treated_as_empty_object() {
 // JSON-RPC Streaming Tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_streaming_message_returns_sse_with_envelopes() {
     let state = test_state();
     // Kept alive for the stream's lifetime, so its end is the server's
@@ -558,7 +558,7 @@ async fn jsonrpc_send_streaming_message_returns_sse_with_envelopes() {
     assert_eq!(states, ["TASK_STATE_COMPLETED"]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_subscribe_to_task_returns_task_snapshot_first() {
     let state = test_state();
 
@@ -643,7 +643,7 @@ async fn jsonrpc_subscribe_to_task_returns_task_snapshot_first() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_subscribe_terminal_task_returns_error() {
     let state = test_state();
 
@@ -699,7 +699,7 @@ async fn jsonrpc_subscribe_terminal_task_returns_error() {
 
 /// GetTask params are decoded with the proto3 JSON mapping: a historyLength
 /// that does not fit int32 is an invalid request, not silently wrapped.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_history_length_out_of_int32_range_is_invalid_params() {
     let router = build_router(test_state());
     let params = serde_json::json!({"id": "any", "historyLength": -4294967296_i64});

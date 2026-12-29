@@ -9,7 +9,8 @@ name = "interop-skill-manifest-ollama-rust"
 path = "src/main.rs"
 
 [dependencies]
+turul-http = { workspace = true, features = ["hyper"] }
+turul-rt = { workspace = true, features = ["native"] }
 turul-a2a-client = { workspace = true }
 turul-a2a-types = { workspace = true }
-tokio = { workspace = true }
 serde_json = { workspace = true }

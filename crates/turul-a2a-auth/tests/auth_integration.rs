@@ -48,7 +48,7 @@ impl A2aMiddleware for FakeBearerMiddleware {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn anyof_api_key_succeeds_when_bearer_fails() {
     let any = AnyOfMiddleware::new(vec![
         Arc::new(api_key_middleware()),
@@ -64,7 +64,7 @@ async fn anyof_api_key_succeeds_when_bearer_fails() {
     assert_eq!(ctx.identity.owner(), "key-owner");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn anyof_both_fail_returns_highest_precedence() {
     let any = AnyOfMiddleware::new(vec![
         Arc::new(api_key_middleware()),

@@ -166,7 +166,7 @@ async fn terminal_event_count(storage: &InMemoryA2aStorage, task_id: &str) -> us
         .count()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn non_blocking_send_panic_after_working_fails_task() {
     let (state, storage) = state_for(Mode::WorkingThenPanic);
     let resp = send(&state, true).await;
@@ -183,7 +183,7 @@ async fn non_blocking_send_panic_after_working_fails_task() {
     wait_registry_empty(&state).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_panic_returns_failed_task() {
     let (state, storage) = state_for(Mode::PanicOnly);
     let resp = send(&state, false).await;
@@ -194,7 +194,7 @@ async fn blocking_send_panic_returns_failed_task() {
     wait_registry_empty(&state).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn panic_after_complete_keeps_completed() {
     let (state, storage) = state_for(Mode::CompleteThenPanic);
     let resp = send(&state, true).await;
@@ -207,7 +207,7 @@ async fn panic_after_complete_keeps_completed() {
     assert_eq!(terminal_event_count(&storage, &task_id).await, 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn panic_after_require_input_fails_task() {
     let (state, storage) = state_for(Mode::InputRequiredThenPanic);
     let resp = send(&state, true).await;

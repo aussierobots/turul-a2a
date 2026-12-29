@@ -11,11 +11,14 @@
 //!   cargo run -p interop-post-task-hook-rust
 use std::process::ExitCode;
 
+use std::sync::Arc;
 use turul_a2a_client::prelude::*;
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
 const DEFAULT_AGENT_BASE_URL: &str = "http://localhost:3014";
 
-#[tokio::main]
+#[turul_rt::main]
 async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
@@ -31,7 +34,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("A2A_BASE_URL").unwrap_or_else(|_| DEFAULT_AGENT_BASE_URL.to_string());
     println!("target: {base_url}");
 
-    let client = A2aClient::discover(&base_url).await?;
+    let http = Arc::new(
+        Client::builder()
+            .connector(TcpConnector::new(Net::current()?))
+            .build()?,
+    );
+    let client = A2aClient::discover(&base_url, http).await?;
     if let Some(card) = client.agent_card() {
         println!("agent: {} v{}", card.name, card.version);
     }

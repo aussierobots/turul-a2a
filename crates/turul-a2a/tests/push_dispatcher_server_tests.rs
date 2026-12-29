@@ -211,7 +211,7 @@ async fn seed_working_task(storage: &InMemoryA2aStorage, task_id: &str) {
     let _ = working_task; // suppress unused-binding lint on the intermediate snapshot
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn framework_cancel_triggers_push_delivery_with_canceled_state() {
     // --- Wiremock: expect exactly one POST on the cancel terminal --
     let mock = MockServer::start().await;
@@ -407,7 +407,7 @@ impl turul_a2a::storage::A2aPushNotificationStorage for TinyPageStorage {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn dispatcher_paginates_through_all_push_configs() {
     // Exactly 3 configs, each pointing at the same wiremock. With the
     // fix the dispatcher walks all three pages and issues three POSTs;
@@ -516,7 +516,7 @@ async fn dispatcher_paginates_through_all_push_configs() {
 // notifications aren't arriving.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_create_rejects_unparseable_url() {
     let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
     let server = A2aServer::builder()
@@ -612,7 +612,7 @@ impl AgentExecutor for GatedExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn executor_completion_triggers_push_delivery_with_completed_state() {
     // --- Wiremock: expect exactly one POST for the terminal event -
     let mock = MockServer::start().await;
@@ -737,7 +737,7 @@ async fn executor_completion_triggers_push_delivery_with_completed_state() {
 // own credentials.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn each_config_receives_its_own_post_with_its_own_auth() {
     let mock = MockServer::start().await;
     for name in ["a", "b", "c"] {
@@ -920,12 +920,12 @@ async fn inline_config_delivers_once(send_path: &str) {
     drop(mock);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn inline_push_config_on_blocking_send_delivers_one_terminal_post() {
     inline_config_delivers_once("/message:send").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn inline_push_config_on_streaming_send_delivers_one_terminal_post() {
     inline_config_delivers_once("/message:stream").await;
 }
@@ -948,7 +948,7 @@ fn push_and_streaming_card() -> turul_a2a_proto::AgentCard {
 /// The builder's validator reaches the delivery worker: a webhook URL
 /// it refuses is never POSTed and is recorded as an SSRF-blocked failed
 /// delivery, while an allowed URL on the same task is delivered.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn builder_outbound_url_validator_refuses_unlisted_webhooks() {
     use turul_a2a::push::{A2aPushDeliveryStore, DeliveryErrorClass};
 
@@ -1019,7 +1019,7 @@ async fn builder_outbound_url_validator_refuses_unlisted_webhooks() {
 /// config through the server's HTTP surface still stops an in-flight
 /// delivery at its next attempt (A2A v1.0.1 §3.1.10): the delete drops
 /// the cached config, so the worker re-reads and abandons.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn deleting_a_config_through_the_server_stops_a_cached_delivery() {
     use turul_a2a::push::A2aPushDeliveryStore;
 

@@ -137,7 +137,7 @@ async fn closed_stream(router: &axum::Router, body: &str) -> Vec<serde_json::Val
 // POST /message:stream — content type and event shape
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_returns_text_event_stream() {
     let state = test_state();
     let router = build_router(state);
@@ -161,7 +161,7 @@ async fn message_stream_returns_text_event_stream() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_first_event_is_task_snapshot() {
     let router = build_router(test_state());
     let events = closed_stream(&router, &send_message_body("sse-first", "start")).await;
@@ -179,7 +179,7 @@ async fn message_stream_first_event_is_task_snapshot() {
     assert_eq!(task["status"]["state"], "TASK_STATE_WORKING");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_events_are_proto_correct_stream_response() {
     let router = build_router(test_state());
     let events = closed_stream(&router, &send_message_body("sse-shape", "check shape")).await;
@@ -197,7 +197,7 @@ async fn message_stream_events_are_proto_correct_stream_response() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_closes_after_the_terminal_event() {
     let router = build_router(test_state());
     let events = closed_stream(&router, &send_message_body("sse-term", "complete me")).await;
@@ -216,7 +216,7 @@ async fn message_stream_closes_after_the_terminal_event() {
 // POST /message:stream — tenant scoping
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_tenant_prefixed_works() {
     let state = test_state();
     let router = build_router(state);
@@ -240,7 +240,7 @@ async fn message_stream_tenant_prefixed_works() {
 // GET /tasks/{id}:subscribe — existing task
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_missing_task_returns_404() {
     let state = test_state();
     let router = build_router(state);
@@ -258,7 +258,7 @@ async fn subscribe_missing_task_returns_404() {
     assert_eq!(details[0]["reason"], "TASK_NOT_FOUND");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_terminal_task_returns_error() {
     // Spec §3.1.6: terminal tasks return UnsupportedOperationError
     let state = test_state();
@@ -296,7 +296,7 @@ async fn subscribe_terminal_task_returns_error() {
     assert_eq!(json["error"]["details"][0]["domain"], "a2a-protocol.org");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_tenant_scoped_missing_returns_404() {
     let state = test_state();
 
@@ -330,7 +330,7 @@ async fn subscribe_tenant_scoped_missing_returns_404() {
 // GET /tasks/{id}:subscribe — positive happy path
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_non_terminal_task_returns_sse_opening_with_task_snapshot() {
     let state = test_state();
 
@@ -484,7 +484,7 @@ fn read_failure() -> A2aError {
 /// HTTP+SSE: after the snapshot, the stream carries one final frame with
 /// the AIP-193 error object an HTTP error response would carry, then
 /// closes — it does not end silently.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_stream_ends_with_error_frame_on_storage_failure() {
     let router = failing_reads_router();
     let frames = closed_stream(&router, &send_message_body("sse-err", "hello")).await;
@@ -497,7 +497,7 @@ async fn http_stream_ends_with_error_frame_on_storage_failure() {
 
 /// JSON-RPC: the final frame is a JSON-RPC error response carrying the
 /// request id, then the stream closes.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_stream_ends_with_error_envelope_on_storage_failure() {
     let router = failing_reads_router();
     let body = serde_json::json!({

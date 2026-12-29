@@ -157,7 +157,7 @@ fn assert_kind(result: Result<RequestContext, MiddlewareError>, expected: Middle
     assert_eq!(format!("{err:?}"), format!("{expected:?}"));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn valid_token_authenticates_sub_with_claims() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -174,7 +174,7 @@ async fn valid_token_authenticates_sub_with_claims() {
     assert_eq!(claims["iss"], ISSUER);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn missing_token_is_missing_credential_challenge() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -189,7 +189,7 @@ async fn missing_token_is_missing_credential_challenge() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn every_validator_failure_is_invalid_token() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -236,7 +236,7 @@ async fn every_validator_failure_is_invalid_token() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unsupported_critical_headers_are_invalid_token() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -266,7 +266,7 @@ async fn unsupported_critical_headers_are_invalid_token() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jwks_key_whose_alg_contradicts_its_type_is_not_used() {
     for alg in ["RS256", "ES384", "unknown"] {
         let issuer = Issuer::start_with_jwk_alg(alg).await;
@@ -276,7 +276,7 @@ async fn jwks_key_whose_alg_contradicts_its_type_is_not_used() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn empty_or_whitespace_sub_is_empty_principal() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -288,7 +288,7 @@ async fn empty_or_whitespace_sub_is_empty_principal() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn non_default_principal_claim_is_the_owner() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator()).with_principal_claim("email");
@@ -307,7 +307,7 @@ async fn non_default_principal_claim_is_the_owner() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn required_scopes_are_enforced() {
     let issuer = Issuer::start().await;
     let mw =
@@ -358,7 +358,7 @@ async fn call_through_auth_layer(
     (status, challenge, body)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn wire_insufficient_scope_is_403_with_body_and_challenge() {
     let issuer = Issuer::start().await;
     let mw =
@@ -382,7 +382,7 @@ async fn wire_insufficient_scope_is_403_with_body_and_challenge() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn wire_missing_token_is_401_bare_challenge() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -401,7 +401,7 @@ async fn wire_missing_token_is_401_bare_challenge() {
     assert_eq!(challenge.as_deref(), Some(r#"Bearer realm="a2a""#));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn wire_expired_token_is_401_invalid_token_without_description() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
@@ -427,7 +427,7 @@ async fn wire_expired_token_is_401_invalid_token_without_description() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn wire_valid_token_reaches_handler() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());

@@ -134,9 +134,9 @@ status code is only a fallback when the upstream sent no ErrorInfo.
 | `A2aError { status: 400, no reason }` | `InvalidRequest { message }` |
 | `A2aError` with any other reason or status | `Internal("upstream error (status=…, reason=…): …")` |
 | `Http { status, message }` (non-A2A, no ErrorInfo) | `Internal("upstream non-A2A HTTP <s>: <m>")` |
-| `Request(e)` where `e.is_timeout()` | `Internal("upstream timed out (transport layer): …")` |
+| `Request(HttpError::Timeout)` | `Internal("upstream timed out (transport layer): …")` |
 | `Request(e)` (other transport) | `Internal("upstream unreachable: …")` |
-| `Json(e)` | `Internal("upstream response not JSON-parseable: …")` |
+| `Decode(e)` | `Internal("upstream response not JSON-parseable: …")` |
 | `Conversion(msg)` | `Internal("upstream type conversion failed: …")` |
 | any other | `Internal("upstream error: …")` |
 

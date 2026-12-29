@@ -244,7 +244,7 @@ mod tests {
     // MiddlewareStack tests
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn empty_stack_passes_through() {
         let stack = MiddlewareStack::new(vec![]);
         let mut ctx = RequestContext::new();
@@ -252,7 +252,7 @@ mod tests {
         assert!(!ctx.identity.is_authenticated());
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn stack_error_halts_chain() {
         let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stack = MiddlewareStack::new(vec![
@@ -276,7 +276,7 @@ mod tests {
     // AnyOfMiddleware — first success wins
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_first_success_wins() {
         let any = AnyOfMiddleware::new(vec![
             Arc::new(FailUnauthenticated::new(AuthFailureKind::InvalidApiKey)),
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(ctx.identity.owner(), "user-b");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_first_child_succeeds_skips_rest() {
         let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let any = AnyOfMiddleware::new(vec![
@@ -313,7 +313,7 @@ mod tests {
     // AnyOfMiddleware — Internal short-circuits
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_internal_short_circuits() {
         let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let any = AnyOfMiddleware::new(vec![
@@ -340,7 +340,7 @@ mod tests {
     // AnyOfMiddleware — precedence: Forbidden > HttpChallenge > Unauthenticated
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_forbidden_beats_unauthenticated() {
         let any = AnyOfMiddleware::new(vec![
             Arc::new(FailUnauthenticated::new(AuthFailureKind::MissingCredential)),
@@ -354,7 +354,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_forbidden_beats_http_challenge() {
         let any = AnyOfMiddleware::new(vec![
             Arc::new(FailHttpChallenge::new(AuthFailureKind::InvalidToken)),
@@ -368,7 +368,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_http_challenge_beats_unauthenticated() {
         let any = AnyOfMiddleware::new(vec![
             Arc::new(FailUnauthenticated::new(AuthFailureKind::InvalidApiKey)),
@@ -386,7 +386,7 @@ mod tests {
     // AnyOfMiddleware — tie-breaking by registration order
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_all_unauthenticated_returns_first() {
         // First child fails with MissingCredential; second with InvalidApiKey.
         // Tie on precedence — first-registered wins.
@@ -435,7 +435,7 @@ mod tests {
     // selected error's kind, not by merging child challenge strings.
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_multiple_http_challenges_selects_one_not_merged() {
         // Two different challenges of equal precedence: exactly one is
         // surfaced — the first registered — whichever order they come in.
@@ -465,7 +465,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn anyof_unauthenticated_and_http_challenge_selects_challenge() {
         // API key (Unauthenticated) + Bearer (HttpChallenge) — HttpChallenge
         // wins on precedence; the transport builds the Bearer challenge

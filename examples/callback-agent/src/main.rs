@@ -17,7 +17,7 @@ const AGENT_PORT: u16 = 3003;
 const WEBHOOK_PORT: u16 = 3004;
 const DEMO_TOKEN: &str = "demo-secret-change-me";
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 

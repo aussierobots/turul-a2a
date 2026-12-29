@@ -6,6 +6,7 @@ publish = false
 description = "Reference example exercising turul-a2a-patterns end-to-end with a SKILL.md manifest and an offline-by-default / opt-in Ollama dispatch path."
 
 [dependencies]
+turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
@@ -23,4 +24,5 @@ futures = { workspace = true }
 dotenvy = { workspace = true }
 
 [dev-dependencies]
+turul-rt-tokio = { workspace = true }
 reqwest = { workspace = true }

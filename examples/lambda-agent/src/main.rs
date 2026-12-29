@@ -57,7 +57,7 @@ impl AgentExecutor for LambdaEchoExecutor {
     }
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), lambda_runtime::Error> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -120,7 +120,7 @@ mod tests {
         serde_json::from_slice(resp.body().as_ref()).unwrap()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handler_serves_card_with_public_url_and_completes_send() {
         let handler = super::lambda_builder("https://agent.example".into())
             .build()

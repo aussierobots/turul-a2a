@@ -443,7 +443,7 @@ fn fill_defaults(mut value: Value) -> Value {
     value
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load `.env` from the current working directory if present. Per-developer
     // config (e.g. `OLLAMA_BASE_URL=http://<your-ollama-host>:11434`) lives in `.env`
@@ -526,7 +526,7 @@ mod unit {
         assert!(card.output_schema.is_some());
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn offline_handler_produces_schema_valid_output() {
         let card = skill_card().unwrap();
         let handler = GreetHandler::new(card.clone());

@@ -621,7 +621,7 @@ async fn start_background(
 
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_opens_with_working_task_and_closes_on_completed() {
     let h = harness().await;
     for t in transports() {
@@ -642,7 +642,7 @@ async fn streaming_send_opens_with_working_task_and_closes_on_completed() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_closes_on_input_required_and_continuation_resumes_same_task() {
     let h = harness().await;
     for t in transports() {
@@ -678,7 +678,7 @@ async fn stream_closes_on_input_required_and_continuation_resumes_same_task() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_stays_open_across_auth_required() {
     let h = harness().await;
     for t in transports() {
@@ -697,7 +697,7 @@ async fn stream_stays_open_across_auth_required() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_to_an_unknown_task_is_task_not_found() {
     let h = harness().await;
     for t in transports() {
@@ -709,7 +709,7 @@ async fn send_to_an_unknown_task_is_task_not_found() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_to_a_terminal_task_is_unsupported_operation() {
     let h = harness().await;
     for t in transports() {
@@ -737,7 +737,7 @@ async fn send_to_a_terminal_task_is_unsupported_operation() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_with_a_mismatched_context_is_invalid_request() {
     let h = harness().await;
     for t in transports() {
@@ -764,7 +764,7 @@ async fn send_with_a_mismatched_context_is_invalid_request() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_continuation_infers_the_context_id() {
     let h = harness().await;
     for t in transports() {
@@ -783,7 +783,7 @@ async fn blocking_continuation_infers_the_context_id() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_to_a_submitted_or_working_task_is_unsupported_operation() {
     let h = harness().await;
     for t in transports() {
@@ -829,7 +829,7 @@ async fn send_to_a_submitted_or_working_task_is_unsupported_operation() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_an_input_required_task_yields_the_snapshot_and_closes() {
     let h = harness().await;
     for t in transports() {
@@ -850,7 +850,7 @@ async fn subscribe_to_an_input_required_task_yields_the_snapshot_and_closes() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_a_terminal_or_unknown_task_is_refused() {
     let h = harness().await;
     for t in transports() {
@@ -875,7 +875,7 @@ async fn subscribe_to_a_terminal_or_unknown_task_is_refused() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_a_live_task_delivers_only_later_events() {
     let h = harness().await;
     for t in transports() {
@@ -897,7 +897,7 @@ async fn subscribe_to_a_live_task_delivers_only_later_events() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn follow_up_while_the_executor_is_still_running_is_refused_without_side_effects() {
     let h = harness().await;
     for t in transports() {
@@ -948,7 +948,7 @@ async fn follow_up_while_the_executor_is_still_running_is_refused_without_side_e
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn reconnecting_with_last_event_id_still_opens_with_the_snapshot() {
     let h = harness().await;
     for t in transports() {
@@ -984,7 +984,7 @@ fn chunk_flags(items: &[Value]) -> Vec<(bool, bool)> {
         .collect()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn artifact_chunks_keep_append_and_last_chunk_on_every_transport() {
     let h = harness().await;
     for t in transports() {

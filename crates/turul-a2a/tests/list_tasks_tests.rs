@@ -174,7 +174,7 @@ async fn send_after(
     send(router, message_id).await
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn include_artifacts_http_and_jsonrpc() {
     let router = router_on(InMemoryA2aStorage::new());
     send(router.clone(), "m-ia").await;
@@ -200,7 +200,7 @@ async fn include_artifacts_http_and_jsonrpc() {
     assert_eq!(result["tasks"][0]["artifacts"][0]["artifactId"], "out");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn page_size_out_of_range_is_rejected_http_and_jsonrpc() {
     let router = router_on(InMemoryA2aStorage::new());
     send(router.clone(), "m-ps").await;
@@ -231,7 +231,7 @@ async fn page_size_out_of_range_is_rejected_http_and_jsonrpc() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn status_timestamp_after_http_and_jsonrpc() {
     let router = router_on(InMemoryA2aStorage::new());
     let first = send(router.clone(), "m-st-1").await;
@@ -277,7 +277,7 @@ async fn status_timestamp_after_http_and_jsonrpc() {
     assert_eq!(status, 400, "{body}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_rejects_mistyped_or_unknown_params() {
     let router = router_on(InMemoryA2aStorage::new());
     for params in [
@@ -343,7 +343,7 @@ mod grpc {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_honours_include_artifacts() {
         let (router, mut client, _guard) = dual().await;
         send(router, "m-grpc-ia").await;
@@ -370,7 +370,7 @@ mod grpc {
         assert_eq!(page.tasks[0].artifacts[0].artifact_id, "out");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_page_size_and_status_timestamp_after() {
         let (router, mut client, _guard) = dual().await;
         let first = send(router.clone(), "m-grpc-1").await;

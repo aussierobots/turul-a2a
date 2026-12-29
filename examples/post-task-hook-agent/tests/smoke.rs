@@ -135,7 +135,7 @@ async fn metrics(base: &str, id: &str) -> (u64, u64) {
     )
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn hook_fires_on_success() {
     let agent = spawn_agent().await;
 
@@ -151,7 +151,7 @@ async fn hook_fires_on_success() {
 /// `SkillError::InvalidRequest`, the hook records a Failure, and the
 /// executor's mapped `A2aError::InvalidRequest` becomes the failed
 /// task's status message.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn hook_fires_on_failure() {
     let agent = spawn_agent().await;
 
@@ -169,7 +169,7 @@ async fn hook_fires_on_failure() {
     assert_eq!(metrics(&agent.base, "smoke-failure-2").await, (0, 1));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn hook_fires_once_per_call() {
     let agent = spawn_agent().await;
 

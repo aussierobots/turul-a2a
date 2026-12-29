@@ -149,7 +149,7 @@ async fn create_non_terminal_task(state: &AppState, task_id: &str) {
 // D3-01: Subscribe first event is Task object (spec §3.1.6)
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_subscribe_first_event_is_task_object() {
     let state = single_instance_state();
     create_non_terminal_task(&state, "d3-first-1").await;
@@ -208,7 +208,7 @@ fn commit_input_required_later(state: &AppState, task_id: &str, delay: Duration)
 // D3-05: Cross-instance subscriber/producer (shared store)
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_cross_instance_subscriber_producer() {
     let (state_a, state_b) = two_instances();
     create_non_terminal_task(&state_a, "d3-cross-1").await;
@@ -242,7 +242,7 @@ async fn d3_cross_instance_subscriber_producer() {
 // D3-06: No correctness dependence on broker delivery
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_no_broker_correctness_dependency() {
     let state = single_instance_state();
     create_non_terminal_task(&state, "d3-nobroker-1").await;
@@ -272,7 +272,7 @@ async fn d3_no_broker_correctness_dependency() {
 // D3-07: Streaming send delivers through the durable store
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_streaming_send_reaches_terminal_through_the_store() {
     let state = single_instance_state();
 

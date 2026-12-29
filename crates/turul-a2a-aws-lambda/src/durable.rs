@@ -460,7 +460,7 @@ mod handle_http_event_value_tests {
         })
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handle_http_event_value_agent_card_returns_text_json() {
         let handler = build_handler();
         let event = apigw_v2_agent_card_get();
@@ -478,7 +478,7 @@ mod handle_http_event_value_tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handle_http_event_value_a2a_json_response_is_text() {
         let handler = build_handler();
         let mut event = apigw_v2_get("/tasks");
@@ -499,7 +499,7 @@ mod handle_http_event_value_tests {
         ));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handle_http_event_value_rejects_unknown_shape() {
         let handler = build_handler();
         let event = serde_json::json!({"not": "an HTTP event"});

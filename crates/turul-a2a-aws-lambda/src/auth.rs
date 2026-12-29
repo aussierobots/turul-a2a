@@ -88,7 +88,7 @@ fn collect_authorizer_claims(headers: &http::HeaderMap) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn authorizer_middleware_extracts_owner() {
         let mw = LambdaAuthorizerMiddleware::new(AuthorizerMapping::default());
         let mut ctx = RequestContext::new();
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(ctx.identity.owner(), "user-123");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn authorizer_middleware_custom_owner_field() {
         let mw = LambdaAuthorizerMiddleware::new(AuthorizerMapping {
             owner_field: "userId".into(),
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(ctx.identity.owner(), "custom-user");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn authorizer_middleware_rejects_missing_owner() {
         let mw = LambdaAuthorizerMiddleware::new(AuthorizerMapping::default());
         let ctx = &mut RequestContext::new();
@@ -126,7 +126,7 @@ mod tests {
         assert!(matches!(err, MiddlewareError::Unauthenticated(_)));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn authorizer_middleware_rejects_empty_owner() {
         let mw = LambdaAuthorizerMiddleware::new(AuthorizerMapping::default());
         let mut ctx = RequestContext::new();
@@ -138,7 +138,7 @@ mod tests {
         assert!(matches!(err, MiddlewareError::Unauthenticated(_)));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn authorizer_middleware_collects_claims() {
         let mw = LambdaAuthorizerMiddleware::new(AuthorizerMapping {
             owner_field: "sub".into(),

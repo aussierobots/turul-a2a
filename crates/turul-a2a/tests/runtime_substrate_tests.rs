@@ -141,7 +141,7 @@ fn dummy_task(task_id: &str) -> Task {
 // ---------------------------------------------------------------------------
 
 /// Test 1: basic try_insert/get/remove_if_current round-trip on the registry.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn in_flight_registry_insert_remove_roundtrip() {
     let registry = Arc::new(InFlightRegistry::new());
     let key = make_key("tenant-1", "task-1");
@@ -187,7 +187,7 @@ async fn in_flight_registry_insert_remove_roundtrip() {
 
 /// Test 2: sentinel Drop on normal exit path removes the registry entry and
 /// leaves a finished JoinHandle in its wake.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn supervisor_sentinel_drops_on_normal_exit_removes_entry() {
     let registry = Arc::new(InFlightRegistry::new());
     let key = make_key("tenant-1", "task-1");
@@ -230,7 +230,7 @@ async fn supervisor_sentinel_drops_on_normal_exit_removes_entry() {
 
 /// Test 3: sentinel Drop on panic unwind still cleans up the registry entry
 /// AND aborts the spawned task (which would otherwise hang forever).
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn supervisor_sentinel_drops_on_panic_still_cleans_up() {
     let registry = Arc::new(InFlightRegistry::new());
     let key = make_key("tenant-panic", "task-panic");
@@ -298,7 +298,7 @@ async fn supervisor_sentinel_drops_on_panic_still_cleans_up() {
 ///
 /// This is the canonical pattern for framework observability tests
 /// that assert tracing-event occurrence plus field values.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn supervisor_panic_emits_structured_event() {
     let capture = global_capture();
 
@@ -386,7 +386,7 @@ async fn supervisor_panic_emits_structured_event() {
 /// as the single source of truth. Synchronization is via
 /// [`tokio::sync::Barrier`] — deterministic rendezvous with no sleeps and
 /// no spawn-race against `Notify::notify_waiters`.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn yielded_oneshot_fires_once_under_concurrent_triggers() {
     const N_TRIGGERS: usize = 16;
 
@@ -453,7 +453,7 @@ async fn yielded_oneshot_fires_once_under_concurrent_triggers() {
 /// and Display. Validates the invariant that any framework code
 /// (push delivery and other integrations) can rely on: formatting a
 /// secret never leaks the underlying value.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn secrecy_newtype_never_leaks_in_debug_or_display() {
     let sentinel_value = "SECRET-VALUE-DO-NOT-LEAK-48a9f7b3";
     let secret: SecretBox<String> = SecretBox::new(Box::new(sentinel_value.to_string()));
@@ -533,7 +533,7 @@ fn make_waiting_handle() -> (
 /// Test 7: duplicate `try_insert` for the same key is rejected and does
 /// NOT overwrite the existing handle. Both the returned error and a
 /// subsequent `get()` reference the original handle via `Arc::ptr_eq`.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn try_insert_rejects_duplicate_without_overwrite() {
     let registry = Arc::new(InFlightRegistry::new());
     let key = make_key("tenant-dup", "task-dup");
@@ -593,7 +593,7 @@ async fn try_insert_rejects_duplicate_without_overwrite() {
 ///
 /// Without the `Arc::ptr_eq` identity check in `remove_if_current`, step 4
 /// would remove B by key, leaving B untracked.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stale_sentinel_does_not_remove_newer_handle_for_same_key() {
     let registry = Arc::new(InFlightRegistry::new());
     let key = make_key("tenant-reuse", "task-reuse");
@@ -657,7 +657,7 @@ async fn stale_sentinel_does_not_remove_newer_handle_for_same_key() {
 /// a different handle). Invariant: each sentinel is responsible for its
 /// own JoinHandle — independent of whether it still "owns" the registry
 /// entry at Drop time.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stale_sentinel_still_aborts_own_spawned_handle() {
     let registry = Arc::new(InFlightRegistry::new());
     let key = make_key("tenant-abort", "task-abort");

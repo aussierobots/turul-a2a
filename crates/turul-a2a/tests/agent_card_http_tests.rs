@@ -114,7 +114,7 @@ async fn get(router: &axum::Router, uri: &str, headers: &[(&str, &str)]) -> Repl
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_card_carries_cache_control_and_etag() {
     let router = card_router("one", None);
     let reply = get(&router, CARD, &[]).await;
@@ -139,7 +139,7 @@ async fn well_known_card_carries_cache_control_and_etag() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn matching_if_none_match_is_not_modified() {
     let router = card_router("one", None);
     let etag = get(&router, CARD, &[]).await.header(http::header::ETAG);
@@ -165,14 +165,14 @@ async fn matching_if_none_match_is_not_modified() {
     assert_eq!(reply.status, StatusCode::OK);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn max_age_is_configurable() {
     let router = card_router("one", Some(Duration::from_secs(60)));
     let reply = get(&router, CARD, &[]).await;
     assert_eq!(reply.header(http::header::CACHE_CONTROL), "max-age=60");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_card_media_type_follows_accept() {
     let router = card_router("one", None);
     for (accept, expected) in [
@@ -202,7 +202,7 @@ async fn well_known_card_media_type_follows_accept() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_card_is_private_and_keeps_the_a2a_types() {
     let router = card_router("one", None);
     let reply = get(
@@ -228,7 +228,7 @@ async fn extended_card_is_private_and_keeps_the_a2a_types() {
     assert!(reply.header(http::header::VARY).contains("Accept"));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn an_error_on_the_card_url_never_takes_the_card_type() {
     let router = card_router("one", None);
     let req = Request::post(CARD)

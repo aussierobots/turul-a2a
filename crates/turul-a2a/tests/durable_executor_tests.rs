@@ -313,7 +313,7 @@ fn queued_executor_job_wire_shape_is_stable() {
 // Oversize payload must not create a task
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn oversize_payload_rejected_before_task_creation() {
     // max_bytes = 100 — any realistic payload (which includes three
     // UUIDs + field names + JSON overhead) will exceed this.
@@ -358,7 +358,7 @@ async fn oversize_payload_rejected_before_task_creation() {
 // Enqueue success → task is Working, executor not invoked locally
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn successful_enqueue_returns_working_without_executor_spawn() {
     let (queue, captured) = FakeQueue::new(256 * 1024);
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
@@ -392,7 +392,7 @@ async fn successful_enqueue_returns_working_without_executor_spawn() {
 // Enqueue-failure compensation → task FAILED with reason message
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn enqueue_failure_compensates_to_failed_with_reason() {
     let queue = FakeQueue::failing();
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
@@ -510,7 +510,7 @@ impl A2aAtomicStore for CreateFailingStore {
 /// The task is persisted before the job is enqueued and before the
 /// accepting response: when the persist fails, the send returns the
 /// typed storage error, nothing is enqueued, and no task exists.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_persist_failure_returns_error_and_enqueues_nothing() {
     let (queue, captured) = FakeQueue::new(256 * 1024);
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
@@ -581,7 +581,7 @@ impl AgentExecutor for RefusingExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn validation_refusal_creates_no_task_and_enqueues_nothing() {
     let (queue, captured) = FakeQueue::new(256 * 1024);
     let state = state_with_queue(Arc::new(RefusingExecutor), queue);
@@ -616,7 +616,7 @@ async fn validation_refusal_creates_no_task_and_enqueues_nothing() {
 // Claims plumbing — executor sees Some(claims) on blocking send
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_delivers_claims_to_executor() {
     // Use `core_send_message` directly so we can pass claims explicitly
     // (the HTTP path would require a live auth middleware + JWT, which
@@ -649,7 +649,7 @@ async fn blocking_send_delivers_claims_to_executor() {
 // Pending-dispatch marker skipped without push configs
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn pending_dispatch_skipped_when_no_push_configs() {
     let s = Arc::new(InMemoryA2aStorage::new().with_push_dispatch_enabled(true));
     let state = AppState {
@@ -757,7 +757,7 @@ impl AgentExecutor for EchoingExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn durable_path_preserves_text_task_id_and_context_id_across_enqueue_dequeue() {
     // Distinctive probe text — if a regression drops the text somewhere
     // between HTTP enqueue and executor, this specific string goes

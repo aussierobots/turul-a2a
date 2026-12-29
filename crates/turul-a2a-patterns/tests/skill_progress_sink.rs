@@ -48,7 +48,7 @@ impl SkillProgressSink for OkSink {
 
 assert_impl_all!(OkSink: Send, Sync);
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn ok_sink_dispatches_through_dyn_reference() {
     let sink = OkSink {
         closed: AtomicBool::new(false),

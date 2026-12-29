@@ -57,7 +57,7 @@ fn build_storage() -> Arc<InMemoryA2aStorage> {
     Arc::new(InMemoryA2aStorage::new().with_push_dispatch_enabled(true))
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Error> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -132,7 +132,7 @@ mod tests {
 
     /// The handler `main` runs builds without AWS access, and a tick over
     /// an empty backend finds and reports nothing.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handler_builds_and_an_empty_tick_is_a_no_op() {
         let handler = super::build_handler().expect("handler builds");
         let response = handler

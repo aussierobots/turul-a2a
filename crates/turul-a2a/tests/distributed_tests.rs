@@ -105,7 +105,7 @@ async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_
 // Create on A, fetch on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_on_a_fetch_on_b() {
     let (router_a, router_b) = two_instances();
 
@@ -136,7 +136,7 @@ async fn create_on_a_fetch_on_b() {
 // Create on A, list on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_on_a_list_on_b() {
     let (router_a, router_b) = two_instances();
 
@@ -167,7 +167,7 @@ async fn create_on_a_list_on_b() {
 // Task completed on A is not cancelable on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_on_b_of_task_completed_on_a_is_not_cancelable() {
     let (router_a, router_b) = two_instances();
 
@@ -194,7 +194,7 @@ async fn cancel_on_b_of_task_completed_on_a_is_not_cancelable() {
 // Tenant isolation across instances
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_isolation_across_instances() {
     let (router_a, router_b) = two_instances();
 
@@ -239,7 +239,7 @@ async fn tenant_isolation_across_instances() {
 // Push config created on A, visible on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_across_instances() {
     let (router_a, router_b) = two_instances();
 
@@ -286,7 +286,7 @@ async fn push_config_across_instances() {
 // JSON-RPC on B sees A's data
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_cross_instance() {
     let (router_a, router_b) = two_instances();
 

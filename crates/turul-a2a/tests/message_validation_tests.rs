@@ -144,7 +144,7 @@ async fn task_count(router: &axum::Router) -> u64 {
     page["totalSize"].as_u64().unwrap()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn refused_new_message_creates_nothing_on_http_and_jsonrpc() {
     let (server, executions) = server();
     let router = server.into_router();
@@ -185,7 +185,7 @@ async fn refused_new_message_creates_nothing_on_http_and_jsonrpc() {
     assert_eq!(executions.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn refused_follow_up_leaves_the_task_untouched() {
     let (server, executions) = server();
     let router = server.into_router();
@@ -228,7 +228,7 @@ async fn refused_follow_up_leaves_the_task_untouched() {
 }
 
 #[cfg(feature = "grpc")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn refused_message_is_invalid_argument_on_grpc() {
     use tokio_stream::wrappers::TcpListenerStream;
     use turul_a2a_proto as pb;

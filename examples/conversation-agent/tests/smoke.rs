@@ -20,8 +20,17 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use conversation_agent::{ARTIFACT_ID_V1, ARTIFACT_ID_V2, ARTIFACT_NAME, ConversationExecutor};
+use std::sync::Arc;
 use turul_a2a::A2aServer;
 use turul_a2a_client::{A2aClient, MessageBuilder};
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
+
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
+}
 
 fn reserve_port() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -30,7 +39,7 @@ fn reserve_port() -> (TcpListener, u16) {
     (listener, port)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn refinement_creates_new_task_in_same_context_with_new_artifact_id() {
     let (std_listener, port) = reserve_port();
     let tokio_listener =
@@ -45,7 +54,7 @@ async fn refinement_creates_new_task_in_same_context_with_new_artifact_id() {
         let _ = axum::serve(tokio_listener, router).await;
     });
 
-    let client = A2aClient::new(format!("http://127.0.0.1:{port}"));
+    let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
     eprintln!();
     eprintln!("=== TURN 1 — originate the task ===");

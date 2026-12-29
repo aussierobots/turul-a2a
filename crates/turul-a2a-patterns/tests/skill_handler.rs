@@ -36,7 +36,7 @@ impl SkillProgressSink for StubSink {
 
 /// Positive: a hand-written `SkillHandler` is dispatchable through
 /// `&dyn SkillHandler` and reaches the sink.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn skill_handler_trait_is_dyn_dispatchable() {
     struct Echo {
         called: AtomicBool,
@@ -65,7 +65,7 @@ async fn skill_handler_trait_is_dyn_dispatchable() {
 /// Negative: `SkillHandler::run` returning `Err(SkillError::InvalidRequest)`
 /// propagates as the typed error variant (which maps to A2A
 /// InvalidRequest).
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn skill_handler_invalid_request_propagates_as_typed_error() {
     struct Rejecting;
 

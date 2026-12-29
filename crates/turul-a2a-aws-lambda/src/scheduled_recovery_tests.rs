@@ -95,7 +95,7 @@ async fn seed_task_with_marker(
 
 // ---------- Release-gate tests ----------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_recovers_stale_marker_and_fires_post() {
     // A marker committed before this tick's cutoff is picked up by
     // list_stale_pending_dispatches and redispatched → exactly one
@@ -150,7 +150,7 @@ async fn scheduled_sweep_recovers_stale_marker_and_fires_post() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
     // a marker that hits a transient error on
     // try_redispatch_pending is counted in
@@ -307,7 +307,7 @@ async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_processes_reclaimable_claims() {
     // Reclaimable claim rows are enumerated and redispatched. Here
     // we seed an expired non-terminal claim row directly, then run a
@@ -354,7 +354,7 @@ async fn scheduled_sweep_processes_reclaimable_claims() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_no_work_returns_zero_counts() {
     // Fresh stack, nothing seeded. Sweep should be a clean no-op.
     let (_storage, dispatcher, delivery) = build_stack().await;
@@ -369,7 +369,7 @@ async fn scheduled_sweep_no_work_returns_zero_counts() {
     assert!(response.errors.is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_respects_stale_markers_limit() {
     // The batch limit caps the markers processed per tick, so a
     // scheduler outage doesn't produce unbounded work when it
@@ -501,7 +501,7 @@ fn lambda_handler(
         .expect("builds")
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_cancels_idle_client_held_tasks() {
     let (_push_storage, dispatcher, delivery) = build_stack().await;
     let storage = InMemoryA2aStorage::new();
@@ -527,7 +527,7 @@ async fn scheduled_sweep_cancels_idle_client_held_tasks() {
     assert_eq!(handler.run_sweep().await.idle_tasks_canceled, 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_without_idle_timeout_cancels_nothing() {
     let (_push_storage, dispatcher, delivery) = build_stack().await;
     let storage = InMemoryA2aStorage::new();

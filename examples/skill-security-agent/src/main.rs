@@ -110,7 +110,7 @@ fn server() -> Result<A2aServer, A2aError> {
         .build()
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -160,7 +160,7 @@ mod tests {
 
     /// Only `secure-summary` advertises a skill-level requirement, and it
     /// names the agent-level `bearer` scheme.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn card_advertises_bearer_requirement_on_secure_summary_only() {
         let (status, card) = call(
             Request::get("/.well-known/agent-card.json")
@@ -187,7 +187,7 @@ mod tests {
 
     /// Declaration-only: with no auth middleware, a request carrying no
     /// credentials still runs.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn requests_succeed_without_credentials() {
         let body = json!({
             "message": {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}

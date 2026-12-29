@@ -97,7 +97,7 @@ fn assert_refused(status: u16, body: &Value, reason: &str, context: &str) {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn lambda_push_config_crud_requires_push_capability() {
     let handler = handler();
     let (status, sent) = call(&handler, "POST", "/message:send", Some(send_body(None))).await;
@@ -126,7 +126,7 @@ async fn lambda_push_config_crud_requires_push_capability() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn lambda_inline_push_config_is_refused_before_task_creation() {
     let handler = handler();
     let (status, body) = call(
@@ -148,7 +148,7 @@ async fn lambda_inline_push_config_is_refused_before_task_creation() {
     assert_eq!(listed["tasks"], json!([]), "no task persisted: {listed}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn lambda_jsonrpc_streaming_requires_streaming_capability() {
     let handler = handler();
     let (_, body) = call(
@@ -170,7 +170,7 @@ async fn lambda_jsonrpc_streaming_requires_streaming_capability() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn lambda_extended_card_requires_extended_card_capability() {
     let handler = handler();
     let (status, body) = call(&handler, "GET", "/extendedAgentCard", None).await;

@@ -37,6 +37,9 @@ turul-a2a-client = "0.3"
 tokio = { version = "1", features = ["full"] }
 ```
 
+The client also needs `turul-http` (feature `hyper`) and `turul-rt`, and runs inside a `turul-rt` runtime; see the
+[client README](crates/turul-a2a-client/README.md).
+
 ```bash
 cargo run -p echo-agent     # runs on :3000
 
@@ -87,13 +90,17 @@ See [`crates/turul-a2a/README.md`](crates/turul-a2a/README.md) for storage wirin
 ## Client
 
 ```rust
+use std::sync::Arc;
 use turul_a2a_client::prelude::*;
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
-let client = A2aClient::discover("http://localhost:3000").await?;
+let http = Client::builder().connector(TcpConnector::new(Net::current()?)).build()?;
+let client = A2aClient::discover("http://localhost:3000", Arc::new(http)).await?;
 let reply = client.send_message(MessageBuilder::new().text("hello")).await?;
 ```
 
-See [`crates/turul-a2a-client/README.md`](crates/turul-a2a-client/README.md) for streaming, push config, tenant routing and WebAssembly ([ADR-033](docs/adr/ADR-033-client-wasm32.md)).
+See [`crates/turul-a2a-client/README.md`](crates/turul-a2a-client/README.md) for HTTPS, timeouts, streaming, push config, tenant routing and WebAssembly ([ADR-033](docs/adr/ADR-033-client-wasm32.md)).
 
 ## Storage
 
@@ -139,6 +146,7 @@ TURUL_SERVER_URL=http://localhost:3000 go test -v
 ## Contributing
 
 ```bash
+scripts/fetch-turul.sh   # once per checkout: turul-rt and turul-http into .turul/
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace -- -D warnings

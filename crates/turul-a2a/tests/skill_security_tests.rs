@@ -276,7 +276,7 @@ fn server_build_rejects_extended_card_skill_requirement_with_undeclared_scheme()
 /// This test guards against the failure mode where the post-merge
 /// validator runs against an un-merged card snapshot and rejects a
 /// legitimate configuration.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn server_build_accepts_skill_requirement_satisfied_by_middleware() {
     let public = base_card(vec![skill_with_requirement("search", "bearer")]);
 
@@ -334,7 +334,7 @@ async fn server_build_accepts_skill_requirement_satisfied_by_middleware() {
 /// middleware. Build must succeed. The served public card
 /// round-trips the skill-level requirement
 /// untouched (camelCase per proto JSON mapping).
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn server_build_accepts_skill_requirement_declared_by_adopter() {
     let mut public = base_card(vec![skill_with_requirement("search", "bearer")]);
     public
@@ -377,7 +377,7 @@ async fn server_build_accepts_skill_requirement_declared_by_adopter() {
 ///   - expose `securitySchemes.bearer` exactly once (dedup),
 ///   - carry the middleware-contributed agent-level requirement,
 ///   - preserve the skill's requirement verbatim.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn middleware_contributions_and_skill_requirements_both_survive() {
     let public = base_card(vec![skill_with_requirement("search", "bearer")]);
 
@@ -459,7 +459,7 @@ async fn middleware_contributions_and_skill_requirements_both_survive() {
 /// spec revision introduces a normative way for a message to target
 /// a specific skill AND enables runtime enforcement keyed on that
 /// targeting, the assertion in this test flips.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn advertised_skill_requirements_do_not_install_middleware() {
     let mut public = base_card(vec![skill_with_requirement("search", "bearer")]);
     public
@@ -512,7 +512,7 @@ async fn advertised_skill_requirements_do_not_install_middleware() {
 /// contributes: build accepts it (the extended card is validated after
 /// the same merge as the public card), and the served extended card
 /// carries both the merged scheme and the skill requirement.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn server_build_accepts_extended_card_skill_requirement_satisfied_by_middleware() {
     let mut public = base_card(vec![]);
     if let Some(caps) = public.capabilities.as_mut() {

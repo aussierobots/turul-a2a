@@ -201,7 +201,7 @@ async fn get_agent_card(router: axum::Router) -> serde_json::Value {
 // Tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_middleware_agent_card_has_no_security() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
@@ -216,7 +216,7 @@ async fn no_middleware_agent_card_has_no_security() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn single_middleware_populates_agent_card() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
@@ -232,7 +232,7 @@ async fn single_middleware_populates_agent_card() {
     assert_eq!(reqs.len(), 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn anyof_middleware_produces_or_requirements() {
     let any = AnyOfMiddleware::new(vec![
         Arc::new(ApiKeyTestMiddleware),
@@ -253,7 +253,7 @@ async fn anyof_middleware_produces_or_requirements() {
     assert_eq!(reqs.len(), 2, "AnyOf should produce 2 requirements (OR)");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stacked_middleware_produces_and_requirements() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
@@ -280,7 +280,7 @@ async fn stacked_middleware_produces_and_requirements() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn same_name_identical_definition_deduplicates() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
@@ -309,7 +309,7 @@ fn same_name_different_definition_fails_build() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bearer_scopes_appear_in_requirements() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)

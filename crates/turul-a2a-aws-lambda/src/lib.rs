@@ -30,7 +30,7 @@
 //! #     fn agent_card(&self) -> turul_a2a_proto::AgentCard { Default::default() }
 //! # }
 //!
-//! #[tokio::main]
+//! #[turul_rt::main(backend = "tokio")]
 //! async fn main() -> Result<(), lambda_runtime::Error> {
 //!     // In-memory storage suits a demo; use a shared backend in production.
 //!     LambdaA2aServerBuilder::new()
@@ -1013,7 +1013,7 @@ mod handle_http_event_value_shape_tests {
 
     /// REST v1 inbound MUST produce a v1 response shape. This is the
     /// regression for the live-fleet 502.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn v1_inbound_event_emits_v1_response_envelope() {
         let handler = build_handler();
         let resp_value = handler
@@ -1045,7 +1045,7 @@ mod handle_http_event_value_shape_tests {
     /// API Gateway v2 / Function URL inbound MUST produce a v2 response
     /// shape (current behaviour, locked in to prevent the inverse
     /// regression).
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn v2_inbound_event_emits_v2_response_envelope() {
         let handler = build_handler();
         let resp_value = handler
@@ -1066,7 +1066,7 @@ mod handle_http_event_value_shape_tests {
     }
 
     /// ALB inbound MUST produce an ALB response shape.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn alb_inbound_event_emits_alb_response_envelope() {
         let handler = build_handler();
         let resp_value = handler
@@ -1084,7 +1084,7 @@ mod handle_http_event_value_shape_tests {
     /// + `strip_path_prefix("/dev")` on the handler routes through
     /// the agent-card endpoint AND emits a v1 response envelope. This
     /// is the exact scenario the live fleet was 502'ing on.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn v1_stage_prefix_inbound_with_strip_emits_v1_response() {
         let s = Arc::new(InMemoryA2aStorage::new());
         let state = AppState {
@@ -1132,7 +1132,7 @@ mod handle_http_event_value_shape_tests {
     /// carries `cookies` but no v1-only `multiValueHeaders` semantics.
     /// Confirms the two shapes are wire-distinguishable, which is why
     /// the gateway 502s on a mismatch.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn v1_response_does_not_match_v2_envelope_strictly() {
         let handler = build_handler();
         let v1_value = handler

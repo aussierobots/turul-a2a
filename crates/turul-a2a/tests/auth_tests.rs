@@ -218,7 +218,7 @@ async fn response_with_headers(
 // No middleware = backward compatible anonymous access
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_middleware_allows_all_requests() {
     let router = build_router(state_no_auth());
 
@@ -232,7 +232,7 @@ async fn no_middleware_allows_all_requests() {
     assert_eq!(status, 200, "No middleware should allow all requests");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_middleware_jsonrpc_works() {
     let router = build_router(state_no_auth());
     let req = Request::post("/jsonrpc")
@@ -255,7 +255,7 @@ async fn no_middleware_jsonrpc_works() {
 // These test the EXPECTED behavior once the Tower layer exists.
 // Mark as ignored until the layer is wired.
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn auth_middleware_rejects_unauthenticated_http() {
     let router = build_router(state_with_auth());
     let req = Request::post("/message:send")
@@ -268,7 +268,7 @@ async fn auth_middleware_rejects_unauthenticated_http() {
     assert_auth_body(&body, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn auth_middleware_rejects_unauthenticated_jsonrpc() {
     let router = build_router(state_with_auth());
     let req = Request::post("/jsonrpc")
@@ -281,7 +281,7 @@ async fn auth_middleware_rejects_unauthenticated_jsonrpc() {
     assert_jsonrpc_auth_error(&body, -32040, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_auth_failure_is_application_json_whatever_the_accept() {
     let router = build_router(state_with_auth());
     let req = Request::post("/jsonrpc")
@@ -300,7 +300,7 @@ async fn jsonrpc_auth_failure_is_application_json_whatever_the_accept() {
 /// Under `compat-v03` the root path `/` is a JSON-RPC endpoint, so a v0.3
 /// auth failure there is a JSON-RPC error labelled `application/json`.
 #[cfg(feature = "compat-v03")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn v03_root_jsonrpc_auth_failure_is_jsonrpc_envelope() {
     let router = build_router(state_with_auth());
     let req = Request::post("/")
@@ -316,7 +316,7 @@ async fn v03_root_jsonrpc_auth_failure_is_jsonrpc_envelope() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_excluded_from_auth() {
     let router = build_router(state_with_auth());
     let req = Request::get("/.well-known/agent-card.json")
@@ -330,7 +330,7 @@ async fn well_known_agent_card_excluded_from_auth() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_requires_authenticated_identity() {
     let state = state_with_auth();
 
@@ -355,7 +355,7 @@ async fn extended_agent_card_requires_authenticated_identity() {
     assert!(body.get("name").is_some());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_served_to_claims_less_api_key_identity() {
     // API-key auth authenticates without JWT claims; the extended card is
     // gated on authentication, not on the presence of claims.
@@ -392,7 +392,7 @@ async fn extended_agent_card_served_to_claims_less_api_key_identity() {
 /// The executor builds the extended card for the authenticated caller:
 /// it receives the claims the auth middleware established, on HTTP and
 /// JSON-RPC alike.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_receives_caller_claims_http_and_jsonrpc() {
     let expected = format!("claims: {}", serde_json::json!({"test": true}));
 
@@ -416,7 +416,7 @@ async fn extended_agent_card_receives_caller_claims_http_and_jsonrpc() {
     assert_eq!(body["result"]["description"], expected, "JSON-RPC: {body}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn authenticated_owner_flows_to_storage() {
     let state = state_with_auth();
 
@@ -453,7 +453,7 @@ async fn authenticated_owner_flows_to_storage() {
     assert_eq!(status, 404, "Different owner should not see the task");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_unauthenticated_is_http_401_with_a_jsonrpc_error() {
     let router = build_router(state_with_auth());
     let req = Request::post("/jsonrpc")
@@ -468,7 +468,7 @@ async fn jsonrpc_unauthenticated_is_http_401_with_a_jsonrpc_error() {
     assert_jsonrpc_auth_error(&body, -32040, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_plus_auth_scoped_together() {
     let state = state_with_auth();
 
@@ -519,7 +519,7 @@ async fn tenant_plus_auth_scoped_together() {
 // Push config owner isolation
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_owner_isolation() {
     let state = state_with_auth();
 

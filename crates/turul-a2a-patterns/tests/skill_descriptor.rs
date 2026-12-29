@@ -42,7 +42,7 @@ impl SkillHandler for Noop {
 
 /// Positive: a manifest-backed skill's `params_schema` is exactly the
 /// manifest's input schema — derived, not duplicated.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn manifest_backed_descriptor_uses_manifest_input_schema() {
     let skill = turul_agent_skills::load_str("greet", MANIFEST_WITH_SCHEMA)
         .expect("manifest must load")
@@ -66,7 +66,7 @@ async fn manifest_backed_descriptor_uses_manifest_input_schema() {
 /// Negative: a programmatic skill's `params_schema` is the one supplied
 /// at registration; the registry exposes it verbatim, with no second
 /// override surface.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn programmatic_descriptor_carries_registration_schema() {
     let reg = InMemorySkillRegistry::new();
     let supplied = json!({"type": "object", "properties": {"q": {"type": "string"}}});

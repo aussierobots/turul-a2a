@@ -41,7 +41,7 @@ fn server_on(addr: ([u8; 4], u16)) -> A2aServer {
         .expect("build server")
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bind_port_zero_reports_the_assigned_port_and_serves_on_it() {
     let bound = server_on(([127, 0, 0, 1], 0))
         .bind()
@@ -65,7 +65,7 @@ async fn bind_port_zero_reports_the_assigned_port_and_serves_on_it() {
     let _ = serving.await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bind_holds_the_port_before_run() {
     let bound = server_on(([127, 0, 0, 1], 0))
         .bind()
@@ -81,7 +81,7 @@ async fn bind_holds_the_port_before_run() {
     drop(bound);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bind_fails_when_the_address_is_taken() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a port");
     let port = taken.local_addr().unwrap().port();

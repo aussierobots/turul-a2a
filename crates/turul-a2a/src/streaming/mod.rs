@@ -161,7 +161,7 @@ mod tests {
     // Broker tests — wake-up signal semantics
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn subscriber_receives_notification() {
         let broker = TaskEventBroker::new();
         let mut rx = broker.subscribe("task-1").await;
@@ -172,7 +172,7 @@ mod tests {
         assert!(result.is_ok(), "Subscriber should receive () notification");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn multiple_notifications_arrive_in_order() {
         let broker = TaskEventBroker::new();
         let mut rx = broker.subscribe("task-2").await;
@@ -187,7 +187,7 @@ mod tests {
         assert!(rx.recv().await.is_ok());
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn multiple_subscribers_all_notified() {
         let broker = TaskEventBroker::new();
         let mut rx1 = broker.subscribe("task-3").await;
@@ -199,14 +199,14 @@ mod tests {
         assert!(rx2.recv().await.is_ok(), "Subscriber 2 should be notified");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn notify_without_subscribers_does_not_error() {
         let broker = TaskEventBroker::new();
         // Should not panic or error
         broker.notify("task-4").await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn remove_cleans_up_channel() {
         let broker = TaskEventBroker::new();
         let _rx = broker.subscribe("task-5").await;
@@ -216,7 +216,7 @@ mod tests {
         assert!(!broker.has_channel("task-5").await);
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn cross_task_isolation() {
         let broker = TaskEventBroker::new();
         let mut rx_a = broker.subscribe("task-a").await;

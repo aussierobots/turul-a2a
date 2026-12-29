@@ -459,7 +459,7 @@ impl AgentExecutor for HookAgent {
     }
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -546,7 +546,7 @@ mod unit {
         assert!(card.output_schema.is_some());
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn hook_records_success_and_failure() {
         let counter = Arc::new(OutcomeCounter::new());
         let hook = RecordingHook {

@@ -535,13 +535,13 @@ fn text_message_from_agent(reason: String) -> Message {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn detached_sink_is_closed_by_default() {
         let sink = EventSink::detached();
         assert!(sink.is_closed(), "detached sink reports closed");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn detached_sink_status_emit_returns_internal_error() {
         let sink = EventSink::detached();
         let err = sink
@@ -551,7 +551,7 @@ mod tests {
         assert!(matches!(err, A2aError::Internal(_)), "got {err:?}");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn detached_sink_terminal_emit_returns_internal_error() {
         let sink = EventSink::detached();
         assert!(matches!(
@@ -572,7 +572,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn set_status_rejects_terminal_states() {
         // Use detached sink: the terminal-rejection path runs BEFORE the
         // inner() access, so detachment doesn't mask the validation.
@@ -681,7 +681,7 @@ mod tests {
         (sink, storage, handle, yielded_rx, broker)
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_complete_closes_sink_fires_yielded_and_notifies_broker() {
         let (sink, storage, handle, yielded_rx, broker) = harness().await;
 
@@ -734,7 +734,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_emit_after_terminal_is_rejected_in_memory() {
         let (sink, _storage, _handle, _yielded_rx, _broker) = harness().await;
         sink.complete(None).await.expect("first terminal succeeds");
@@ -760,7 +760,7 @@ mod tests {
         assert!(matches!(err, A2aError::InvalidRequest { .. }));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_terminal_cas_loss_closes_sink_without_firing_yielded() {
         let (sink, storage, handle, mut yielded_rx, _broker) = harness().await;
 
@@ -811,7 +811,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_emit_artifact_append_merges_by_id() {
         let (sink, storage, _handle, _yielded_rx, _broker) = harness().await;
 
@@ -848,7 +848,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_concurrent_artifact_emits_do_not_lose_updates() {
         // Two cloned sink handles each emit a distinct artifact
         // concurrently. Without the per-sink commit lock, the second
@@ -900,7 +900,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_emit_artifact_after_terminal_is_rejected_by_storage() {
         // Prove the storage-layer terminal-preservation CAS kicks in even
         // if the in-memory closed flag somehow missed the terminal (e.g.,

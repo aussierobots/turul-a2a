@@ -11,7 +11,7 @@ is worked around per topology below.
 
 | Scenario | Request Lambda | SQS | Worker Lambda | Storage | Set-up cost |
 |---|---|---|---|---|---|
-| **Unit / in-process** | `#[tokio::test]` | `FakeQueue` | `#[tokio::test]` | `InMemoryA2aStorage` | zero — `cargo test` |
+| **Unit / in-process** | `#[turul_rt::test]` | `FakeQueue` | `#[turul_rt::test]` | `InMemoryA2aStorage` | zero — `cargo test` |
 | **Local HTTP only** | `cargo lambda watch` | n/a | n/a | in-memory | ~60s cold compile |
 | **Local worker dispatch** | n/a | n/a | `cargo lambda watch` + `cargo lambda invoke --data-file <SqsEvent>.json` | any backend AWS SDK can reach | ~60s + synthetic event JSON |
 | **Hybrid** | `cargo lambda watch` | **real AWS** | `cargo lambda watch` + manual poll-invoke | **real AWS** | AWS creds + queue / tables |

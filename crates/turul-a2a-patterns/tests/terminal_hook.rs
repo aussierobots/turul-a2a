@@ -36,7 +36,7 @@ impl TerminalHook for CapturingHook {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn hook_observes_success_outcome() {
     let hook = CapturingHook::default();
     let output = json!({"ok": true});
@@ -51,7 +51,7 @@ async fn hook_observes_success_outcome() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn hook_observes_failure_outcome() {
     let hook = CapturingHook::default();
     let err = SkillError::InvalidRequest("missing field".to_string());

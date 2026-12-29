@@ -18,6 +18,14 @@ use turul_a2a_client::{
     A2aClient, A2aClientError, ClientAuth, ListTasksParams, MessageBuilder, StreamEvent,
 };
 use turul_a2a_types::{Message, Task, TaskState, TaskStatus};
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
+
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
+}
 
 // =========================================================
 // Test executors
@@ -197,19 +205,19 @@ fn send_request_with_task(
 // Path A: Real TCP E2E tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_discover_agent_card() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::discover(&url).await.unwrap();
+    let client = A2aClient::discover(&url, http()).await.unwrap();
     let card = client.agent_card().unwrap();
     assert_eq!(card.name, "TCP E2E Agent");
     assert!(!card.supported_interfaces.is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_send_message_creates_task() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     let resp = client
         .send_message(send_request("tcp-send-1", "hello"))
@@ -226,10 +234,10 @@ async fn e2e_tcp_send_message_creates_task() {
     assert!(!task.artifacts().is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_get_task_after_send() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     let resp = client
         .send_message(send_request("tcp-get-1", "create"))
@@ -250,20 +258,20 @@ async fn e2e_tcp_get_task_after_send() {
     assert!(task.history().is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_get_task_not_found() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     let err = client.get_task("nonexistent", None).await.unwrap_err();
     assert_eq!(err.status(), Some(404));
     assert_eq!(err.reason(), Some("TASK_NOT_FOUND"));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_cancel_completed_task() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     let resp = client
         .send_message(send_request("tcp-cancel-1", "complete"))
@@ -276,10 +284,10 @@ async fn e2e_tcp_cancel_completed_task() {
     assert_eq!(err.reason(), Some("TASK_NOT_CANCELABLE"));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_list_tasks_empty() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     let resp = client
         .list_tasks(&ListTasksParams::default())
@@ -289,10 +297,10 @@ async fn e2e_tcp_list_tasks_empty() {
     assert_eq!(resp.total_size, 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_list_tasks_pagination() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     // Create 5 tasks
     for i in 0..5 {
@@ -330,10 +338,10 @@ async fn e2e_tcp_list_tasks_pagination() {
     assert_eq!(unique.len(), 5);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_multi_turn_continuation() {
     let url = start_server(PausingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     // First send: pauses at INPUT_REQUIRED
     let resp = client
@@ -361,12 +369,12 @@ async fn e2e_tcp_multi_turn_continuation() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_tenant_isolation() {
     let url = start_server(CompletingExecutor).await;
-    let client_alpha = A2aClient::new(&url).with_tenant("alpha");
-    let client_beta = A2aClient::new(&url).with_tenant("beta");
-    let client_default = A2aClient::new(&url);
+    let client_alpha = A2aClient::new(&url, http()).with_tenant("alpha");
+    let client_beta = A2aClient::new(&url, http()).with_tenant("beta");
+    let client_default = A2aClient::new(&url, http());
 
     // Create task under alpha
     let resp = client_alpha
@@ -401,10 +409,10 @@ async fn e2e_tcp_tenant_isolation() {
     assert_eq!(default_list.total_size, 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_api_key_auth_accepted() {
     let url = start_server_with_api_key(CompletingExecutor, "test-secret").await;
-    let client = A2aClient::new(&url).with_auth(ClientAuth::ApiKey {
+    let client = A2aClient::new(&url, http()).with_auth(ClientAuth::ApiKey {
         header: "X-API-Key".into(),
         key: "test-secret".into(),
     });
@@ -420,10 +428,10 @@ async fn e2e_tcp_api_key_auth_accepted() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_api_key_auth_rejected() {
     let url = start_server_with_api_key(CompletingExecutor, "test-secret").await;
-    let client = A2aClient::new(&url); // No auth
+    let client = A2aClient::new(&url, http()); // No auth
 
     let err = client
         .send_message(send_request("tcp-auth-2", "no auth"))
@@ -432,10 +440,10 @@ async fn e2e_tcp_api_key_auth_rejected() {
     assert_eq!(err.status(), Some(401));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_error_envelope_format() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     // Any error — 404 from get_task
     let err = client.get_task("missing", None).await.unwrap_err();
@@ -457,10 +465,10 @@ async fn e2e_tcp_error_envelope_format() {
 // Streaming tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_send_streaming_message() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     let request = MessageBuilder::new().text("stream me").build();
     let mut stream = client.send_streaming_message(request).await.unwrap();
@@ -497,10 +505,10 @@ async fn e2e_tcp_send_streaming_message() {
     assert!(has_completed, "Stream should include COMPLETED event");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_subscribe_to_non_terminal_task() {
     let url = start_server(PausingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     // Create a task that pauses at INPUT_REQUIRED
     let request = MessageBuilder::new().text("pause").build();
@@ -533,10 +541,10 @@ async fn e2e_tcp_subscribe_to_non_terminal_task() {
     assert!(next.is_none(), "nothing follows the snapshot, got {next:?}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_subscribe_terminal_task_returns_error() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     // Create and complete a task
     let request = MessageBuilder::new().text("complete").build();
@@ -557,10 +565,10 @@ async fn e2e_tcp_subscribe_terminal_task_returns_error() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tcp_message_builder_ergonomics() {
     let url = start_server(CompletingExecutor).await;
-    let client = A2aClient::new(&url);
+    let client = A2aClient::new(&url, http());
 
     // MessageBuilder hides proto nesting
     let request = MessageBuilder::new().text("hello from builder").build();
@@ -605,7 +613,7 @@ impl AgentExecutor for IgnoresCancelExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_task_over_http_aborts_executor_ignoring_token() {
     let (probe_tx, probe_rx) = tokio::sync::oneshot::channel::<()>();
     let bound = turul_a2a::server::A2aServer::builder()

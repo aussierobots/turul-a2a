@@ -1013,7 +1013,7 @@ mod tests {
 
     /// Rejects a payload that exceeds the configured max and
     /// records `GaveUp(PayloadTooLarge)` without POSTing.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn payload_too_large_short_circuits_with_gaveup() {
         let store = Arc::new(InMemoryA2aStorage::new());
         let cfg = PushDeliveryConfig {
@@ -1092,7 +1092,7 @@ mod tests {
     /// and, being abandoned rather than failed, is not listed as a
     /// failed delivery. `webhook.invalid` cannot resolve, so a POST
     /// attempt would surface as a network-error retry instead.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn non_https_url_in_production_is_abandoned_without_post() {
         let store = Arc::new(InMemoryA2aStorage::new());
         let cfg = PushDeliveryConfig {

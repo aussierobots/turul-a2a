@@ -13,9 +13,13 @@
 //! ```
 #![cfg(target_arch = "wasm32")]
 
+use std::sync::Arc;
+
 use futures::StreamExt;
 use turul_a2a_client::prelude::*;
 use turul_a2a_types::TaskState;
+use turul_http::fetch::FetchClient;
+use turul_rt::{Runtime, RuntimeHandle};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 // An unset URL must fail the test, not skip it.
@@ -25,9 +29,25 @@ fn server_url() -> &'static str {
         .expect("set TURUL_WASM_E2E_URL to a running post-task-hook-agent")
 }
 
+/// The transport, on a runtime that lives as long as the thread.
+// The client takes an `Arc` on every target, and this one has a single thread.
+#[allow(clippy::arc_with_non_send_sync)]
+fn http() -> Arc<FetchClient> {
+    let runtime = RuntimeHandle::try_current().unwrap_or_else(|| {
+        let runtime = Runtime::builder().build().expect("the runtime builds");
+        let handle = runtime.handle();
+        std::mem::forget(runtime);
+        RuntimeHandle::set_default(handle.clone()).expect("no default was set");
+        handle
+    });
+    Arc::new(FetchClient::new(runtime))
+}
+
 #[wasm_bindgen_test]
 async fn discovers_the_agent_card() {
-    let client = A2aClient::discover(server_url()).await.expect("discover");
+    let client = A2aClient::discover(server_url(), http())
+        .await
+        .expect("discover");
     let card = client.agent_card().expect("card cached by discover");
     assert!(
         card.capabilities
@@ -38,7 +58,7 @@ async fn discovers_the_agent_card() {
 
 #[wasm_bindgen_test]
 async fn blocking_send_returns_the_completed_task() {
-    let client = A2aClient::new(server_url());
+    let client = A2aClient::new(server_url(), http());
     let reply = client
         .send_message(MessageBuilder::new().text("count 3"))
         .await
@@ -53,7 +73,7 @@ async fn blocking_send_returns_the_completed_task() {
 
 #[wasm_bindgen_test]
 async fn streaming_send_ends_in_a_completed_status() {
-    let client = A2aClient::new(server_url());
+    let client = A2aClient::new(server_url(), http());
     let mut stream = client
         .send_streaming_message(MessageBuilder::new().text("count 4"))
         .await

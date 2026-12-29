@@ -94,7 +94,7 @@ async fn task_count(router: axum::Router) -> usize {
     body["tasks"].as_array().map_or(0, Vec::len)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unsupported_part_media_type_is_refused_before_any_task_exists() {
     for path in ["/message:send", "/message:stream"] {
         let router = router();
@@ -126,7 +126,7 @@ async fn unsupported_part_media_type_is_refused_before_any_task_exists() {
     assert_eq!(task_count(router).await, 0, "JSON-RPC: nothing persisted");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn accepted_wildcard_and_untyped_parts_pass() {
     for media_type in [Some("image/png"), Some("text/plain; charset=utf-8"), None] {
         let (status, body) = post(
@@ -145,7 +145,7 @@ async fn accepted_wildcard_and_untyped_parts_pass() {
 }
 
 #[cfg(feature = "grpc")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_send_refuses_unsupported_part_media_type() {
     use tonic_types::StatusExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -128,7 +128,7 @@ fn send_message_json(message_id: &str, text: &str) -> String {
 // SendMessage — response envelope is SendMessageResponse
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_returns_send_message_response_with_task() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -153,7 +153,7 @@ async fn send_message_returns_send_message_response_with_task() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_tenant_prefixed_works() {
     let router = build_router(test_state());
     let req = Request::post("/acme/message:send")
@@ -174,7 +174,7 @@ async fn send_message_tenant_prefixed_works() {
 // GetTask — returns Task with correct fields
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_returns_task_after_send() {
     let state = test_state();
     let router = build_router(state.clone());
@@ -200,7 +200,7 @@ async fn get_task_returns_task_after_send() {
     assert!(body.get("status").is_some());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_nonexistent_returns_404_with_error_info() {
     let router = build_router(test_state());
     let req = Request::get("/tasks/nonexistent-id")
@@ -222,7 +222,7 @@ async fn get_task_nonexistent_returns_404_with_error_info() {
     assert_eq!(details[0]["domain"], "a2a-protocol.org");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_history_length_zero_omits_history() {
     let state = test_state();
 
@@ -267,7 +267,7 @@ async fn get_task_history_length_zero_omits_history() {
 // CancelTask — TaskNotCancelable (400) on terminal, 200 on cancelable
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_completed_task_returns_task_not_cancelable_with_error_info() {
     let state = test_state();
 
@@ -295,7 +295,7 @@ async fn cancel_completed_task_returns_task_not_cancelable_with_error_info() {
     assert_eq!(details[0]["domain"], "a2a-protocol.org");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_nonexistent_task_returns_404_with_error_info() {
     let router = build_router(test_state());
     let req = Request::post("/tasks/no-such-task:cancel")
@@ -313,7 +313,7 @@ async fn cancel_nonexistent_task_returns_404_with_error_info() {
 // ListTasks — pagination fields always present
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_returns_required_pagination_fields() {
     let router = build_router(test_state());
     let req = Request::get("/tasks")
@@ -334,7 +334,7 @@ async fn list_tasks_returns_required_pagination_fields() {
     assert!(body.get("totalSize").is_some(), "must have totalSize");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_empty_result_still_has_all_fields() {
     let router = build_router(test_state());
     let req = Request::get("/tasks")
@@ -352,7 +352,7 @@ async fn list_tasks_empty_result_still_has_all_fields() {
 // Push notification config — CRUD through HTTP
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_crud_through_http() {
     let state = test_state();
 
@@ -437,7 +437,7 @@ async fn push_config_crud_through_http() {
 // Agent card discovery — exact paths
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_has_all_required_fields() {
     let router = build_router(test_state());
     let req = Request::get("/.well-known/agent-card.json")
@@ -459,7 +459,7 @@ async fn well_known_agent_card_has_all_required_fields() {
 // Tenant isolation — tenant from path actually scopes data
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_prefixed_send_scopes_to_tenant() {
     let state = test_state();
 
@@ -528,7 +528,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_prefixed_cancel_scopes_to_tenant() {
     let state = test_state();
 
@@ -556,7 +556,7 @@ async fn tenant_prefixed_cancel_scopes_to_tenant() {
 // ListTasks status filter — actually narrows results
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_status_filter_narrows_results() {
     let state = test_state();
 
@@ -599,7 +599,7 @@ async fn list_tasks_status_filter_narrows_results() {
     assert_eq!(body["totalSize"], 0, "No tasks should be in working state");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_invalid_status_returns_400() {
     let router = build_router(test_state());
     let req = Request::get("/tasks?status=NOT_A_REAL_STATE")
@@ -621,7 +621,7 @@ async fn list_tasks_invalid_status_returns_400() {
 // Push config list pagination through HTTP
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_list_pagination_through_http() {
     let state = test_state();
 

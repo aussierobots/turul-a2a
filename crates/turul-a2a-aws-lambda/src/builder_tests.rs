@@ -552,7 +552,7 @@ async fn response_status(
 
 /// Agent card request under an API-Gateway stage-prefixed path routes
 /// through to the A2A router when `strip_path_prefix` is configured.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn strip_path_prefix_routes_agent_card_under_apigw_stage_prefix() {
     let handler = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
@@ -570,7 +570,7 @@ async fn strip_path_prefix_routes_agent_card_under_apigw_stage_prefix() {
 
 /// Without `strip_path_prefix`, the same prefixed path 404s —
 /// demonstrates the failure mode the builder method fixes.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn without_strip_path_prefix_apigw_stage_prefixed_path_is_404() {
     let handler = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
@@ -589,7 +589,7 @@ async fn without_strip_path_prefix_apigw_stage_prefixed_path_is_404() {
 /// falls through unchanged — non-matching paths do not get stripped.
 /// The router therefore sees the genuine path and either serves it
 /// (if it happens to match root-routed paths) or 404s honestly.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn strip_path_prefix_passes_through_root_routed_request() {
     let handler = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
@@ -726,7 +726,7 @@ async fn response_json(
     (status, body)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn build_disables_return_immediately_without_durable_executor() {
     use turul_a2a::server::RuntimeConfig;
 
@@ -775,7 +775,7 @@ async fn build_disables_return_immediately_without_durable_executor() {
     assert!(page.tasks.is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn build_enables_return_immediately_with_durable_executor() {
     let queue = std::sync::Arc::new(CapturingQueue {
         jobs: std::sync::Mutex::new(Vec::new()),

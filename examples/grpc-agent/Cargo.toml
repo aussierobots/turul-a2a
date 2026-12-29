@@ -13,6 +13,7 @@ name = "grpc-client"
 path = "src/bin/grpc_client.rs"
 
 [dependencies]
+turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true, features = ["grpc"] }
 turul-a2a-client = { workspace = true, features = ["grpc"] }
 turul-a2a-proto = { workspace = true, features = ["grpc"] }
@@ -25,4 +26,5 @@ uuid = { workspace = true }
 futures = { workspace = true }
 
 [dev-dependencies]
+turul-rt-tokio = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }

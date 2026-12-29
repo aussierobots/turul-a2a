@@ -57,7 +57,7 @@ fn server() -> Result<A2aServer, A2aError> {
         .build()
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -98,7 +98,7 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_echoes_text_as_artifact_and_completes() {
         let body = json!({
             "message": {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}
@@ -119,7 +119,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn agent_card_advertises_echo_skill() {
         let (status, card) = call(
             axum::http::Request::get("/.well-known/agent-card.json")

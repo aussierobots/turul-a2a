@@ -248,7 +248,7 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn request_starts_no_push_fan_out_and_the_stream_worker_delivers_its_marker() {
     use turul_a2a::push::PushDispatcher;
     use turul_a2a::push::delivery::{PushDeliveryConfig, PushDeliveryWorker};
@@ -327,7 +327,7 @@ async fn request_starts_no_push_fan_out_and_the_stream_worker_delivers_its_marke
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn executor_tail_is_aborted_at_return_without_waiting() {
     let probe = Probe::default();
     let handler = LambdaA2aHandler::builder()
@@ -358,7 +358,7 @@ async fn executor_tail_is_aborted_at_return_without_waiting() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn idle_sweep_starts_no_push_fan_out_and_leaves_the_marker() {
     let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
     let task = Task::new("t-idle", TaskStatus::new(TaskState::Submitted)).with_context_id("ctx");
@@ -391,7 +391,7 @@ async fn idle_sweep_starts_no_push_fan_out_and_leaves_the_marker() {
 }
 
 #[cfg(feature = "sqs")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_job_starts_no_push_fan_out_and_leaves_the_marker() {
     use aws_lambda_events::event::sqs::{SqsEvent, SqsMessage};
     use turul_a2a::durable_executor::QueuedExecutorJob;

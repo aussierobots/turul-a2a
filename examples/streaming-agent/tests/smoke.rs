@@ -19,9 +19,18 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use futures::StreamExt;
+use std::sync::Arc;
 use streaming_agent::{ARTIFACT_ID, CANNED_SUFFIX, StreamingExecutor};
 use turul_a2a::A2aServer;
 use turul_a2a_client::{A2aClient, MessageBuilder, StreamEvent};
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
+
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
+}
 
 fn reserve_port() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -30,7 +39,7 @@ fn reserve_port() -> (TcpListener, u16) {
     (listener, port)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_agent_emits_chunks_then_completes() {
     let (std_listener, port) = reserve_port();
     let tokio_listener =
@@ -49,7 +58,7 @@ async fn streaming_agent_emits_chunks_then_completes() {
         let _ = axum::serve(tokio_listener, router).await;
     });
 
-    let client = A2aClient::new(format!("http://127.0.0.1:{port}"));
+    let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
     let request = MessageBuilder::new().text("hi").build();
     let stream_future = client.send_streaming_message(request);

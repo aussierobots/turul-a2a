@@ -55,7 +55,7 @@ fn router_with_failing_middleware(
     inner.layer(layer)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bearer_invalid_token_emits_kind_body_and_rfc6750_challenge() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::HttpChallenge(AuthFailureKind::InvalidToken)
@@ -82,7 +82,7 @@ async fn bearer_invalid_token_emits_kind_body_and_rfc6750_challenge() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bearer_missing_credential_emits_bare_challenge() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::HttpChallenge(AuthFailureKind::MissingCredential)
@@ -104,7 +104,7 @@ async fn bearer_missing_credential_emits_bare_challenge() {
     assert_eq!(www, "Bearer realm=\"a2a\"");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn api_key_invalid_emits_body_only_no_challenge() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::Unauthenticated(AuthFailureKind::InvalidApiKey)
@@ -122,7 +122,7 @@ async fn api_key_invalid_emits_body_only_no_challenge() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn api_key_missing_credential_emits_body_only() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::Unauthenticated(AuthFailureKind::MissingCredential)
@@ -140,7 +140,7 @@ async fn api_key_missing_credential_emits_body_only() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn empty_principal_via_unauthenticated_body_only() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::Unauthenticated(AuthFailureKind::EmptyPrincipal)
@@ -155,7 +155,7 @@ async fn empty_principal_via_unauthenticated_body_only() {
     assert!(headers.get(http::header::WWW_AUTHENTICATE).is_none());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn charset_safety_no_quote_or_backslash_in_www_authenticate() {
     // RFC 6750 §3 restricts error_description charset.
     // Since we emit error= from a closed enum and omit error_description,

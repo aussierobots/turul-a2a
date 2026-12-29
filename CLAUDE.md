@@ -18,6 +18,7 @@ Turul-a2a is a Rust implementation of the A2A (Agent-to-Agent) Protocol v1.0. Li
 ## Build & Development Commands
 
 ```bash
+scripts/fetch-turul.sh                     # Once per checkout and after a pin in ci/*.rev changes: turul-rt and turul-http into .turul/
 cargo build --workspace                    # Build all crates
 cargo check --workspace                    # Type-check
 cargo test --workspace                     # Run all tests

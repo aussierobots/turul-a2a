@@ -107,7 +107,7 @@ async fn assert_route_dispatches(router: axum::Router, req: Request<Body>) {
 // Agent Card Discovery — proto line 124, RFC 8615
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_returns_200() {
     let router = build_router(test_state());
     let req = Request::get("/.well-known/agent-card.json")
@@ -118,7 +118,7 @@ async fn well_known_agent_card_returns_200() {
     assert_eq!(status, 200);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_has_required_fields() {
     let router = build_router(test_state());
     let req = Request::get("/.well-known/agent-card.json")
@@ -134,7 +134,7 @@ async fn well_known_agent_card_has_required_fields() {
     assert!(body.get("version").is_some(), "AgentCard must have version");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_returns_400_when_not_configured() {
     let router = build_router(test_state());
     let req = Request::get("/extendedAgentCard")
@@ -150,7 +150,7 @@ async fn extended_agent_card_returns_400_when_not_configured() {
 // Message routes — proto lines 23, 35
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_message_send_routes() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -167,7 +167,7 @@ async fn post_message_send_routes() {
     assert_eq!(body["error"]["status"], "INVALID_ARGUMENT");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_message_stream_routes() {
     let router = build_router(test_state());
     let req = Request::post("/message:stream")
@@ -183,7 +183,7 @@ async fn post_message_stream_routes() {
 // Task routes — proto lines 47, 57, 66, 78
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_routes() {
     let router = build_router(test_state());
     let req = Request::get("/tasks/some-task-id")
@@ -194,7 +194,7 @@ async fn get_task_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_routes() {
     let router = build_router(test_state());
     let req = Request::get("/tasks")
@@ -205,7 +205,7 @@ async fn list_tasks_routes() {
     assert_ne!(status, 404, "GET /tasks must route");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_task_routes() {
     let router = build_router(test_state());
     let req = Request::post("/tasks/some-id:cancel")
@@ -251,19 +251,19 @@ async fn assert_subscribe_opens_stream(method: &str, tenant: &str) {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_get_and_post_open_stream_on_default_route() {
     assert_subscribe_opens_stream("GET", "").await;
     assert_subscribe_opens_stream("POST", "").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_get_and_post_open_stream_on_tenant_route() {
     assert_subscribe_opens_stream("GET", "acme-corp").await;
     assert_subscribe_opens_stream("POST", "acme-corp").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_task_routes() {
     let router = build_router(test_state());
     let req = Request::get("/tasks/some-id:subscribe")
@@ -278,7 +278,7 @@ async fn subscribe_task_routes() {
 // Push notification config routes — proto lines 92-139
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_push_config_routes() {
     let router = build_router(test_state());
     let req = Request::post("/tasks/t1/pushNotificationConfigs")
@@ -290,7 +290,7 @@ async fn create_push_config_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_push_config_routes() {
     let router = build_router(test_state());
     let req = Request::get("/tasks/t1/pushNotificationConfigs/c1")
@@ -301,7 +301,7 @@ async fn get_push_config_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_push_configs_routes() {
     let router = build_router(test_state());
     let req = Request::get("/tasks/t1/pushNotificationConfigs")
@@ -311,7 +311,7 @@ async fn list_push_configs_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn delete_push_config_routes() {
     let router = build_router(test_state());
     let req = Request::builder()
@@ -327,7 +327,7 @@ async fn delete_push_config_routes() {
 // Tenant-prefixed routes — proto additional_bindings
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_message_send_routes() {
     let router = build_router(test_state());
     let req = Request::post("/acme-corp/message:send")
@@ -339,7 +339,7 @@ async fn tenant_message_send_routes() {
     assert_ne!(status, 404, "/{{tenant}}/message:send must route");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_get_task_routes() {
     let router = build_router(test_state());
     let req = Request::get("/acme-corp/tasks/t1")
@@ -349,7 +349,7 @@ async fn tenant_get_task_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_list_tasks_routes() {
     let router = build_router(test_state());
     let req = Request::get("/acme-corp/tasks")
@@ -360,7 +360,7 @@ async fn tenant_list_tasks_routes() {
     assert_ne!(status, 404, "/{{tenant}}/tasks must route");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_cancel_task_routes() {
     let router = build_router(test_state());
     let req = Request::post("/acme-corp/tasks/t1:cancel")
@@ -370,7 +370,7 @@ async fn tenant_cancel_task_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_extended_agent_card_routes() {
     let router = build_router(test_state());
     let req = Request::get("/acme-corp/extendedAgentCard")
@@ -385,7 +385,7 @@ async fn tenant_extended_agent_card_routes() {
 // Error response shape — ErrorInfo in HTTP errors
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_error_includes_error_info() {
     let router = build_router(test_state());
     // Extended agent card is not configured -> should return ErrorInfo
@@ -409,7 +409,7 @@ async fn http_error_includes_error_info() {
 // Nonexistent route returns 404
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unknown_route_returns_router_404() {
     let router = build_router(test_state());
     let req = Request::get("/nonexistent/path")

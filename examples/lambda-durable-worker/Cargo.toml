@@ -13,6 +13,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true, features = ["dynamodb"] }
 turul-a2a-aws-lambda = { workspace = true, features = ["sqs"] }
 turul-a2a-types = { workspace = true }

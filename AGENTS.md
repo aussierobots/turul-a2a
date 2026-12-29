@@ -243,6 +243,7 @@ When reviewing plans, docs, or code in this repo, always check:
 ## Commands
 
 ```bash
+scripts/fetch-turul.sh   # once per checkout: turul-rt and turul-http into .turul/
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

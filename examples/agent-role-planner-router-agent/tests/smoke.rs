@@ -126,7 +126,7 @@ async fn route(base: &str, id: &str, text: &str) -> (String, Value) {
     (skill, serde_json::from_str(text).expect("artifact is JSON"))
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn agent_card_advertises_both_skills() {
     let agent = spawn_agent().await;
     let card: Value = reqwest::get(format!("{}/.well-known/agent-card.json", agent.base))
@@ -145,7 +145,7 @@ async fn agent_card_advertises_both_skills() {
     assert_eq!(ids, ["add", "concat"]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn routes_add_keyword_and_infix_to_add() {
     let agent = spawn_agent().await;
     let (skill, payload) = route(&agent.base, "smoke-add", "add 3 5").await;
@@ -157,7 +157,7 @@ async fn routes_add_keyword_and_infix_to_add() {
     assert_eq!(payload["result"], 42, "{payload:#}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn routes_concat_prefix_to_concat() {
     let agent = spawn_agent().await;
     let (skill, payload) = route(&agent.base, "smoke-concat", "concat: foo bar baz").await;
@@ -168,7 +168,7 @@ async fn routes_concat_prefix_to_concat() {
 /// No rule matches — including an `add` with a non-numeric operand — so
 /// the planner falls back to a labelled echo instead of misrouting to
 /// `add` or failing.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unmatched_input_falls_back_to_labelled_echo() {
     let agent = spawn_agent().await;
     let (skill, payload) = route(&agent.base, "smoke-fallback", "add three 5").await;

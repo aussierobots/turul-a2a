@@ -662,7 +662,7 @@ async fn cancel_over(
 // acknowledges; the handler returns that terminal before its grace ends.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn same_instance_cooperative_executor_acknowledges_before_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, _started) = AckCancel::new();
@@ -700,7 +700,7 @@ async fn same_instance_cooperative_executor_acknowledges_before_grace() {
 // A's executor commits CANCELED, and B's grace wait returns that terminal.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
     let storage = InMemoryA2aStorage::new();
     let (executor, _started) = AckCancel::new();
@@ -750,7 +750,7 @@ async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
 // framework commits CANCELED with no agent-authored message.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_on_orphaned_task_resolves_via_grace_fallback() {
     let (state, storage) = make_state();
     seed_task(&storage, "default", "owner-o", "t-orphan").await;
@@ -779,7 +779,7 @@ async fn cancel_on_orphaned_task_resolves_via_grace_fallback() {
 // the executor at the grace deadline, so it never reaches complete().
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_vs_complete_cancel_wins_and_executor_is_aborted_at_grace() {
     let storage = InMemoryA2aStorage::new();
     let (gate_tx, gate_rx) = oneshot::channel();
@@ -824,7 +824,7 @@ async fn cancel_vs_complete_cancel_wins_and_executor_is_aborted_at_grace() {
 // alive when it finally tries to complete and is refused by its closed sink.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_wins_cross_instance_late_write_is_refused() {
     let storage = InMemoryA2aStorage::new();
     let (gate_tx, gate_rx) = oneshot::channel();
@@ -878,7 +878,7 @@ async fn cancel_wins_cross_instance_late_write_is_refused() {
 // grace and the executor future is dropped.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn executor_ignoring_token_is_aborted_and_framework_cancels_at_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -912,7 +912,7 @@ async fn executor_ignoring_token_is_aborted_and_framework_cancels_at_grace() {
 // aborted at grace.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn executor_that_resumed_after_interrupt_is_aborted_on_cancel() {
     let storage = InMemoryA2aStorage::new();
     let (tx, rx) = oneshot::channel();
@@ -949,7 +949,7 @@ async fn executor_that_resumed_after_interrupt_is_aborted_on_cancel() {
 // dropped mid-grace; the CANCELED commit must not be lost with it.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn dropped_cancel_request_still_commits_canceled() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -980,7 +980,7 @@ async fn dropped_cancel_request_still_commits_canceled() {
 // cleanup is not aborted.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn acknowledging_executor_cleanup_is_not_aborted_after_grace() {
     let storage = InMemoryA2aStorage::new();
     let cleaned_up = Arc::new(AtomicBool::new(false));
@@ -1014,7 +1014,7 @@ async fn acknowledging_executor_cleanup_is_not_aborted_after_grace() {
 // executor once A's grace elapses.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cross_instance_cancel_aborts_executor_ignoring_token() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1063,7 +1063,7 @@ async fn cross_instance_cancel_aborts_executor_ignoring_token() {
 // CANCELED.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_vs_complete_complete_wins_during_grace() {
     let storage = InMemoryA2aStorage::new();
     let state = state_on(storage.clone(), Arc::new(CompletesOnCancel));
@@ -1090,7 +1090,7 @@ async fn cancel_vs_complete_complete_wins_during_grace() {
 // its grace poll.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_in_flight_and_cancel_both_return_canceled() {
     let storage = InMemoryA2aStorage::new();
     let (executor, started) = AckCancel::new();
@@ -1139,7 +1139,7 @@ async fn blocking_send_in_flight_and_cancel_both_return_canceled() {
 // Cancel-vs-cancel idempotency.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_vs_cancel_idempotency() {
     let (state, storage) = make_state();
     seed_task(&storage, "default", "owner-i", "t-idem").await;
@@ -1174,7 +1174,7 @@ async fn cancel_vs_cancel_idempotency() {
 // handler never attempts the marker write.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_on_every_terminal_state_is_not_cancelable_and_writes_no_marker() {
     let (state, storage, marker_writes) = spied_state();
     for terminal in [
@@ -1200,7 +1200,7 @@ async fn cancel_on_every_terminal_state_is_not_cancelable_and_writes_no_marker()
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_terminal_task_is_not_cancelable_on_every_transport() {
     let (state, storage) = make_state();
     for transport in transports() {
@@ -1227,7 +1227,7 @@ async fn cancel_terminal_task_is_not_cancelable_on_every_transport() {
 
 /// A2A v1.0.1 §3.1.5 lists "already canceled" as not cancelable: the
 /// first cancel succeeds, the second is rejected — on every transport.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn second_cancel_after_canceled_is_not_cancelable_on_every_transport() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1251,7 +1251,7 @@ async fn second_cancel_after_canceled_is_not_cancelable_on_every_transport() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_unknown_task_is_not_found_on_every_transport() {
     let (state, _storage) = make_state();
     for transport in transports() {
@@ -1262,7 +1262,7 @@ async fn cancel_unknown_task_is_not_found_on_every_transport() {
 
 /// Interrupted states are not terminal: INPUT_REQUIRED and AUTH_REQUIRED
 /// tasks are cancelable.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_on_interrupted_states_succeeds() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1283,7 +1283,7 @@ async fn cancel_on_interrupted_states_succeeds() {
 /// (a2a.proto: "a flexible key-value map for passing additional context
 /// or parameters"). Every transport accepts it and cancels exactly as
 /// without it.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_metadata_is_accepted_on_every_transport() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1304,7 +1304,7 @@ async fn cancel_metadata_is_accepted_on_every_transport() {
 // Cancel by wrong owner: 404 TaskNotFound (anti-enumeration), no marker.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_by_wrong_owner_returns_404_and_sets_no_marker() {
     let (state, storage, marker_writes) = spied_state();
     seed_task(&storage, "default", "owner-real", "t-wo").await;
@@ -1328,7 +1328,7 @@ async fn cancel_by_wrong_owner_returns_404_and_sets_no_marker() {
 // Marker write is conditional on non-terminal.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn marker_write_conditional_on_non_terminal() {
     let (_state, storage) = make_state();
     seed_task(&storage, "default", "owner-c", "t-cond").await;
@@ -1449,7 +1449,7 @@ impl A2aCancellationSupervisor for CountingSupervisor {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cross_instance_poll_issues_one_query_per_tenant_per_tick() {
     const TASKS_PER_TENANT: usize = 50;
     const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
@@ -1525,7 +1525,7 @@ async fn cross_instance_poll_issues_one_query_per_tenant_per_tick() {
 // real task and a real in-flight handle.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1628,7 +1628,7 @@ async fn next_sse_data(body: &mut Body, buf: &mut String) -> Option<serde_json::
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_subscriber_sees_terminal_canceled() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1701,7 +1701,7 @@ async fn streaming_subscriber_sees_terminal_canceled() {
 // `cancel_handler_grace`.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn abort_grace_longer_than_handler_grace_outlives_the_cancel_response() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1730,7 +1730,7 @@ async fn abort_grace_longer_than_handler_grace_outlives_the_cancel_response() {
     assert_eq!(terminal_events(&storage, "", &task_id).await.len(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commit() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1770,7 +1770,7 @@ async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commi
 
 // The cross-instance poller of a served server arms the abort at
 // `cancel_abort_grace`, not at the handler grace.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn served_poller_aborts_at_the_abort_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1873,7 +1873,7 @@ fn spawn_blocking_send(
     })
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_returns_the_cancel_within_grace_plus_a_poll() {
     let storage = InMemoryA2aStorage::new();
     let (tx, started) = oneshot::channel();
@@ -1907,7 +1907,7 @@ async fn blocking_send_returns_the_cancel_within_grace_plus_a_poll() {
     assert_eq!(terminal_events(&storage, "", &task_id).await.len(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_on_one_instance_returns_a_cancel_made_on_another() {
     let storage = InMemoryA2aStorage::new();
     let (tx, started) = oneshot::channel();

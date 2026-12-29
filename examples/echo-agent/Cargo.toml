@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
@@ -14,6 +15,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+turul-rt-tokio = { workspace = true }
 axum = { workspace = true }
 http-body-util = { workspace = true }
 serde_json = { workspace = true }

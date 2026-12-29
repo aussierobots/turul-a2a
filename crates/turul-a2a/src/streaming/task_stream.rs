@@ -204,7 +204,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn a_snapshot_in_a_closing_state_ends_the_stream_after_it() {
         for state in CLOSING {
             let store = InMemoryA2aStorage::new();
@@ -217,7 +217,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn a_snapshot_in_an_open_state_keeps_the_stream_open() {
         for state in OPEN {
             let store = InMemoryA2aStorage::new();
@@ -227,7 +227,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn open_state_events_pass_and_a_closing_event_ends_the_stream() {
         for closing in CLOSING {
             let store = InMemoryA2aStorage::new();
@@ -260,7 +260,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn an_auth_required_event_keeps_the_stream_open() {
         let store = InMemoryA2aStorage::new();
         store

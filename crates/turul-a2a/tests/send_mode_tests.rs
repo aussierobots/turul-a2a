@@ -151,7 +151,7 @@ impl AgentExecutor for SinkDrivenCompleter {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_long_running_sink_driven_completes() {
     let state = make_state(Arc::new(SinkDrivenCompleter { delay_ms: 50 }));
     let start = tokio::time::Instant::now();
@@ -241,7 +241,7 @@ impl AgentExecutor for DirectMutationChunkExtender {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_direct_task_mutation_extended_artifact_is_persisted() {
     let state = make_state(Arc::new(DirectMutationChunkExtender));
     let axum::Json(v) = core_send_message(
@@ -275,7 +275,7 @@ async fn blocking_send_direct_task_mutation_extended_artifact_is_persisted() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_direct_task_mutation_still_terminates_via_cas() {
     let state = make_state(Arc::new(DirectMutationCompleter));
     let axum::Json(v) = core_send_message(
@@ -322,7 +322,7 @@ impl AgentExecutor for ErrReturner {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_executor_err_commits_failed() {
     let state = make_state(Arc::new(ErrReturner));
     let axum::Json(v) = core_send_message(
@@ -385,7 +385,7 @@ impl AgentExecutor for PolicyRejecter {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_executor_rejects_via_sink_reject() {
     let state = make_state(Arc::new(PolicyRejecter));
     let axum::Json(v) = core_send_message(
@@ -447,7 +447,7 @@ impl AgentExecutor for CooperativeCancelLoop {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_two_deadline_cooperative_returns_canceled() {
     let soft = Duration::from_millis(200);
     let grace = Duration::from_millis(500);
@@ -530,7 +530,7 @@ impl AgentExecutor for IgnoresCancellationWithDropProbe {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_two_deadline_abort_fallback_returns_failed() {
     let soft = Duration::from_millis(150);
     let grace = Duration::from_millis(200);
@@ -585,7 +585,7 @@ async fn blocking_send_two_deadline_abort_fallback_returns_failed() {
 /// Verified via a `Drop`-flag guard inside the executor body: if the
 /// abort reaches the task, the `tokio::time::sleep(30s)` yield point
 /// wakes and the future drops, flipping the flag.
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_hard_timeout_actually_aborts_executor() {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let executor = Arc::new(IgnoresCancellationWithDropProbe {
@@ -665,7 +665,7 @@ impl AgentExecutor for ObservesThenIgnoresCancel {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_hard_deadline_loses_cas_to_concurrent_cancel_returns_canceled() {
     let soft = Duration::from_millis(80);
     let grace = Duration::from_millis(80);
@@ -773,7 +773,7 @@ impl AgentExecutor for SlowCompleter {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn non_blocking_send_return_immediately_returns_before_terminal() {
     let state = make_state(Arc::new(SlowCompleter));
     let start = tokio::time::Instant::now();
@@ -894,7 +894,7 @@ async fn blocking_send_over(state: AppState, jsonrpc: bool) -> serde_json::Value
         .clone()
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_returns_on_interrupted_state_over_http_and_jsonrpc() {
     for interrupted in [TaskState::InputRequired, TaskState::AuthRequired] {
         for jsonrpc in [false, true] {
@@ -1001,7 +1001,7 @@ async fn persisted_state(state: &AppState, task_id: &str) -> TaskState {
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn interrupt_raised_through_sink_survives_executor_return_on_blocking_send() {
     for interrupted in [TaskState::InputRequired, TaskState::AuthRequired] {
         for jsonrpc in [false, true] {
@@ -1024,7 +1024,7 @@ async fn interrupt_raised_through_sink_survives_executor_return_on_blocking_send
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn interrupt_raised_through_sink_survives_executor_return_on_streaming_send() {
     use axum::body::Body;
     use tower::ServiceExt;

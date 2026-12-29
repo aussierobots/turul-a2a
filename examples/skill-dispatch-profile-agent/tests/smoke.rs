@@ -151,7 +151,7 @@ fn assert_echo(resp: &reqwest::Response) {
     assert_eq!(echo.to_str().unwrap(), PROFILE_URI);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn agent_card_advertises_profile_extension_as_not_required() {
     let agent = spawn_agent().await;
     let card: Value = reqwest::get(format!("{}/.well-known/agent-card.json", agent.base))
@@ -184,7 +184,7 @@ async fn agent_card_advertises_profile_extension_as_not_required() {
     assert_eq!(ids, ["echo_loud", "reverse"]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn dispatches_to_echo_loud() {
     let agent = spawn_agent().await;
     let resp = send_message(
@@ -203,7 +203,7 @@ async fn dispatches_to_echo_loud() {
     assert_eq!(artifact, json!({ "shouted": "HELLO" }));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn dispatches_to_reverse() {
     let agent = spawn_agent().await;
     let resp = send_message(
@@ -224,7 +224,7 @@ async fn dispatches_to_reverse() {
 
 /// The executor owns routing: an id no skill is registered under fails
 /// the task, citing the id.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unknown_skill_id_fails_task() {
     let agent = spawn_agent().await;
     let resp = send_message(
@@ -244,7 +244,7 @@ async fn unknown_skill_id_fails_task() {
 
 /// Activated without `a2a.skillId`: the framework rejects the request
 /// as InvalidParams (HTTP 400) before the executor runs.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn activated_without_skill_id_is_invalid_params() {
     let agent = spawn_agent().await;
     let body = json!({
@@ -266,7 +266,7 @@ async fn activated_without_skill_id_is_invalid_params() {
 
 /// Not activated (the profile is optional): the executor's default path
 /// fails the task explaining how to target a skill.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn not_activated_fails_task_with_guidance() {
     let agent = spawn_agent().await;
     let body = json!({
@@ -295,7 +295,7 @@ async fn not_activated_fails_task_with_guidance() {
 /// activated, so the request is un-targeted. The executor sees no
 /// activated extension and takes the default path (no dispatch, the
 /// task fails with guidance); nothing is echoed.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn skill_id_without_activation_header_is_not_dispatched() {
     let agent = spawn_agent().await;
     let resp = send_message(

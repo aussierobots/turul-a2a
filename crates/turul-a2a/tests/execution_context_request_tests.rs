@@ -156,7 +156,7 @@ fn post_without_activation(uri: &str, body: String) -> Request<Body> {
         .unwrap()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_delivers_accepted_output_modes_and_request_metadata() {
     let (router, observed) = router();
     let resp = router
@@ -167,7 +167,7 @@ async fn blocking_send_delivers_accepted_output_modes_and_request_metadata() {
     assert_eq!(*observed.lock().unwrap(), vec![expected_inputs()]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_without_inputs_yields_empty_modes_and_no_metadata() {
     let (router, observed) = router();
     let resp = router
@@ -181,7 +181,7 @@ async fn blocking_send_without_inputs_yields_empty_modes_and_no_metadata() {
     assert_eq!(*observed.lock().unwrap(), vec![(vec![], None, vec![])]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_delivers_accepted_output_modes_and_request_metadata() {
     let (router, observed) = router();
     let body = serde_json::json!({
@@ -200,7 +200,7 @@ async fn jsonrpc_send_delivers_accepted_output_modes_and_request_metadata() {
     assert_eq!(*observed.lock().unwrap(), vec![expected_inputs()]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_delivers_accepted_output_modes_and_request_metadata() {
     let (router, observed) = router();
     let resp = router
@@ -227,7 +227,7 @@ mod grpc {
     use tokio_stream::wrappers::TcpListenerStream;
     use turul_a2a_proto::grpc::A2aServiceClient;
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_send_delivers_accepted_output_modes_and_request_metadata() {
         let observed = Observed::default();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -305,7 +305,7 @@ impl DurableExecutorQueue for CapturingQueue {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn durable_queue_envelope_carries_accepted_output_modes_and_request_metadata() {
     let jobs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let observed = Observed::default();

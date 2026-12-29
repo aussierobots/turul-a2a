@@ -135,7 +135,7 @@ fn send_request_body(configuration: serde_json::Value) -> String {
 // return_immediately=true refused where the runtime cannot honour it
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_return_immediately_rejected_http() {
     let router = build_router(lambda_like_state());
     let body = send_request_body(serde_json::json!({"returnImmediately": true}));
@@ -164,7 +164,7 @@ async fn send_message_return_immediately_rejected_http() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_return_immediately_rejected_jsonrpc() {
     let router = build_router(lambda_like_state());
     let rpc_body = serde_json::json!({
@@ -195,7 +195,7 @@ async fn send_message_return_immediately_rejected_jsonrpc() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_return_immediately_rejected_persists_no_task() {
     // The Lambda reject path must abort BEFORE any storage write — no
     // task row created.
@@ -231,7 +231,7 @@ async fn send_message_return_immediately_rejected_persists_no_task() {
 // Inline push config registration
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_http() {
     let state = base_state();
     let push_storage = state.push_storage.clone();
@@ -274,7 +274,7 @@ async fn send_message_inline_push_config_http() {
     assert_eq!(page.configs[0].task_id, task_id);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_jsonrpc() {
     let state = base_state();
     let push_storage = state.push_storage.clone();
@@ -313,7 +313,7 @@ async fn send_message_inline_push_config_jsonrpc() {
     assert_eq!(page.configs[0].url, "https://example.test/webhook2");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_invalid_url() {
     // Inline push config URL validation: malformed URL returns 400
     // BEFORE any storage write. No task persisted on this path.
@@ -348,7 +348,7 @@ async fn send_message_inline_push_config_invalid_url() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_missing_url() {
     // Empty url string must also be rejected up front.
     let state = base_state();
@@ -540,17 +540,17 @@ async fn inline_push_config_storage_failure_compensates(send_path: &str) {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_storage_failure_compensates() {
     inline_push_config_storage_failure_compensates("/message:send").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_inline_push_config_storage_failure_compensates() {
     inline_push_config_storage_failure_compensates("/message:stream").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_inline_push_config_registers() {
     let state = base_state();
     let push_storage = state.push_storage.clone();
@@ -588,7 +588,7 @@ async fn streaming_send_inline_push_config_registers() {
     assert_eq!(configs.configs[0].task_id, task_id);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_inline_push_config_invalid_url_persists_no_task() {
     for url in ["not a url", ""] {
         let state = base_state();
@@ -745,7 +745,7 @@ async fn continuation_history(
     unreachable!()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_zero_empties_response() {
     // Some(0) must EMPTY the response history, not fall through to
     // "no limit" (a2a.proto:150-154).
@@ -753,14 +753,14 @@ async fn send_message_history_length_zero_empties_response() {
     assert!(history.is_empty(), "got {} entries", history.len());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_unset_is_unbounded() {
     // "An unset value means the client does not impose any limit."
     let (history, full) = continuation_history(None, false).await;
     assert_eq!(history, full, "the whole history is returned");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_one_return_immediately() {
     let (history, full) = continuation_history(Some(1), true).await;
     assert_eq!(history.len(), 1);
@@ -778,7 +778,7 @@ async fn send_message_history_length_one_return_immediately() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_one_blocking() {
     let (history, full) = continuation_history(Some(1), false).await;
     assert_eq!(history.len(), 1);
@@ -875,7 +875,7 @@ mod grpc_inline_push_config {
             .collect()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_message_inline_push_config_grpc() {
         let (mut client, handle) = serve().await;
         let resp = client
@@ -896,7 +896,7 @@ mod grpc_inline_push_config {
         handle.abort();
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_streaming_message_inline_push_config_grpc() {
         let (mut client, handle) = serve().await;
         let mut stream = client

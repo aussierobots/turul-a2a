@@ -203,7 +203,7 @@ async fn jrpc_call(router: axum::Router, body: &str) -> (u16, serde_json::Value)
 // E2E-01: Full SendMessage lifecycle
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_send_message_lifecycle() {
     let st = state_with(CompletingExecutor);
 
@@ -237,7 +237,7 @@ async fn e2e_send_message_lifecycle() {
 // E2E-02: Multi-turn INPUT_REQUIRED
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_multi_turn_input_required() {
     let st = state_with(MultiTurnExecutor::new());
 
@@ -284,7 +284,7 @@ async fn e2e_multi_turn_input_required() {
 // E2E-03: Cancel while non-terminal
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_cancel_non_terminal() {
     let st = state_with(MultiTurnExecutor::new());
 
@@ -316,7 +316,7 @@ async fn e2e_cancel_non_terminal() {
 // E2E-05: Streaming event sequence
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_streaming_event_sequence() {
     let st = state_with(CompletingExecutor);
     let router = build_router(st);
@@ -349,7 +349,7 @@ async fn e2e_streaming_event_sequence() {
 // closes.
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_subscribe_live_task() {
     let st = state_with(MultiTurnExecutor::new());
 
@@ -446,7 +446,7 @@ async fn e2e_subscribe_live_task() {
 // E2E-09: Pagination
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_pagination() {
     let st = state_with(CompletingExecutor);
 
@@ -496,7 +496,7 @@ async fn e2e_pagination() {
 // E2E-10: Agent card discovery
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_agent_card() {
     let st = state_with(CompletingExecutor);
     let (status, body) = get_json(build_router(st), "/.well-known/agent-card.json").await;
@@ -508,7 +508,7 @@ async fn e2e_agent_card() {
     assert!(body.get("supportedInterfaces").is_some());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_extended_card_not_configured() {
     let st = state_with(CompletingExecutor);
     let (status, body) = get_json(build_router(st), "/extendedAgentCard").await;
@@ -521,7 +521,7 @@ async fn e2e_extended_card_not_configured() {
 // E2E-12: Error mapping
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_error_mapping_404() {
     let st = state_with(CompletingExecutor);
     let (status, body) = get_json(build_router(st), "/tasks/nope").await;
@@ -533,7 +533,7 @@ async fn e2e_error_mapping_404() {
     assert_eq!(d["domain"], "a2a-protocol.org");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_error_mapping_task_not_cancelable() {
     let st = state_with(CompletingExecutor);
     let (_, send) = post_json(
@@ -554,7 +554,7 @@ async fn e2e_error_mapping_task_not_cancelable() {
 // E2E-15: Tenant isolation across transports
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_tenant_isolation() {
     let st = state_with(CompletingExecutor);
 
@@ -599,7 +599,7 @@ async fn e2e_tenant_isolation() {
 // E2E-16: JSON-RPC parity
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_jsonrpc_parity() {
     let st = state_with(CompletingExecutor);
 

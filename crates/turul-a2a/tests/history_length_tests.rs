@@ -109,7 +109,7 @@ async fn task_count(router: &axum::Router) -> u64 {
     page["totalSize"].as_u64().unwrap()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn negative_history_length_is_invalid_on_http_and_jsonrpc() {
     let router = server(InMemoryA2aStorage::new()).into_router();
     let task_id = seed_task(&router).await;
@@ -162,7 +162,7 @@ async fn negative_history_length_is_invalid_on_http_and_jsonrpc() {
 }
 
 #[cfg(feature = "grpc")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn negative_history_length_is_invalid_on_grpc() {
     use tokio_stream::wrappers::TcpListenerStream;
     use turul_a2a_proto as pb;

@@ -83,7 +83,7 @@ fn server() -> Result<A2aServer, A2aError> {
         .build()
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -151,19 +151,19 @@ mod tests {
         req.body(Body::from(body.to_string())).unwrap()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_without_api_key_is_unauthorized() {
         let (status, _) = call(send(None)).await;
         assert_eq!(status, 401);
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_with_unknown_api_key_is_unauthorized() {
         let (status, _) = call(send(Some("not-a-demo-key"))).await;
         assert_eq!(status, 401);
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_with_api_key_runs_as_the_key_owner() {
         let (status, resp) = call(send(Some("demo-key-alice"))).await;
         assert_eq!(status, 200);
@@ -176,7 +176,7 @@ mod tests {
 
     /// The public card is served without credentials and advertises the
     /// middleware's API-key scheme.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn agent_card_is_public_and_advertises_api_key_scheme() {
         let (status, card) = call(
             Request::get("/.well-known/agent-card.json")

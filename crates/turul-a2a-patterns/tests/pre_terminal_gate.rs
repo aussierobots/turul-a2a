@@ -87,7 +87,7 @@ fn names(log: &Log) -> Vec<String> {
     log.lock().unwrap().iter().map(|e| e.0.clone()).collect()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn passing_gates_run_in_order_and_keep_output() {
     let log = Log::default();
     let handler = GatedHandler::new("echo", Arc::new(Echo))
@@ -98,7 +98,7 @@ async fn passing_gates_run_in_order_and_keep_output() {
     assert_eq!(names(&log), ["a", "b"]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn first_veto_is_the_result_and_stops_later_gates() {
     let log = Log::default();
     let handler = GatedHandler::new("echo", Arc::new(Echo))
@@ -113,7 +113,7 @@ async fn first_veto_is_the_result_and_stops_later_gates() {
     assert_eq!(names(&log), ["a", "b"]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn inner_error_skips_every_gate() {
     let log = Log::default();
     let handler = GatedHandler::new("fails", Arc::new(Fails)).gate(gate("a", true, &log));
@@ -125,7 +125,7 @@ async fn inner_error_skips_every_gate() {
     assert!(names(&log).is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn gate_context_carries_skill_id_params_and_output() {
     let log = Log::default();
     let handler = GatedHandler::new("echo", Arc::new(Echo)).gate(gate("a", false, &log));
@@ -139,7 +139,7 @@ async fn gate_context_carries_skill_id_params_and_output() {
     assert_eq!(entry.3, json!({"echo": {"name": "Ada"}}));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn handler_without_gates_is_transparent() {
     let handler: Arc<dyn SkillHandler> = Arc::new(GatedHandler::new("echo", Arc::new(Echo)));
     let out = handler.run(json!(1), &NullSink).await.unwrap();

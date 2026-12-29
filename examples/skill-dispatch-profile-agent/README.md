@@ -213,14 +213,18 @@ fmt.Println(resp.Header.Get("A2A-Extensions"))
 
 ```rust
 use std::collections::HashMap;
+use std::sync::Arc;
 use serde_json::{json, Value};
 use turul_a2a_client::prelude::*;
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
 const PROFILE: &str = "https://turul.dev/a2a/extensions/skill-invocation/v1";
 
 // `with_extensions` attaches the `A2A-Extensions` activation header to
 // every subsequent request — that's what server-side dispatch keys off.
-let client = A2aClient::new("http://localhost:3015")
+let http = Client::builder().connector(TcpConnector::new(Net::current()?)).build()?;
+let client = A2aClient::new("http://localhost:3015", Arc::new(http))
     .with_extensions([PROFILE]);
 
 // `metadata_json` packs the two reserved keys into `Message.metadata`.

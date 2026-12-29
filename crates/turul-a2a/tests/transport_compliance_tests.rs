@@ -116,7 +116,7 @@ fn jsonrpc_list_body() -> String {
 // A2A-Version header (spec §3.6)
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn request_with_valid_a2a_version_succeeds() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -128,7 +128,7 @@ async fn request_with_valid_a2a_version_succeeds() {
     assert_eq!(status, 200);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 #[cfg(feature = "compat-v03")]
 async fn request_without_a2a_version_accepted_with_compat() {
     // With compat-v03: missing A2A-Version header is accepted.
@@ -145,7 +145,7 @@ async fn request_without_a2a_version_accepted_with_compat() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 #[cfg(not(feature = "compat-v03"))]
 async fn request_without_a2a_version_rejects_strict() {
     // Without compat-v03: missing A2A-Version header → VersionNotSupportedError
@@ -162,7 +162,7 @@ async fn request_without_a2a_version_rejects_strict() {
     assert_http_error(&body, "FAILED_PRECONDITION", "VERSION_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 #[cfg(not(feature = "compat-v03"))]
 async fn empty_a2a_version_is_0_3_and_rejected_strict() {
     let router = build_router(test_state());
@@ -175,7 +175,7 @@ async fn empty_a2a_version_is_0_3_and_rejected_strict() {
     assert_http_error(&body, "FAILED_PRECONDITION", "VERSION_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn request_with_unsupported_version_returns_400() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -188,7 +188,7 @@ async fn request_with_unsupported_version_returns_400() {
     assert_http_error(&body, "FAILED_PRECONDITION", "VERSION_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn patch_version_is_ignored_in_negotiation() {
     // Spec Section 3.6: patch numbers MUST NOT be considered.
     let router = build_router(test_state());
@@ -200,7 +200,7 @@ async fn patch_version_is_ignored_in_negotiation() {
     assert_eq!(status, 200);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn version_query_parameter_is_honoured() {
     // Spec Section 3.6.1: clients MAY send A2A-Version as a request parameter.
     let router = build_router(test_state());
@@ -219,7 +219,7 @@ async fn version_query_parameter_is_honoured() {
     assert_http_error(&body, "FAILED_PRECONDITION", "VERSION_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_unsupported_version_is_jsonrpc_error_envelope() {
     let router = build_router(test_state());
     let req = Request::post("/jsonrpc")
@@ -232,7 +232,7 @@ async fn jsonrpc_unsupported_version_is_jsonrpc_error_envelope() {
     assert_jsonrpc_error(&body, -32009, "VERSION_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_wrong_content_type_is_jsonrpc_error_envelope() {
     let router = build_router(test_state());
     let req = Request::post("/jsonrpc")
@@ -245,7 +245,7 @@ async fn jsonrpc_wrong_content_type_is_jsonrpc_error_envelope() {
     assert_jsonrpc_error(&body, -32005, "CONTENT_TYPE_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn agent_card_does_not_require_version_header() {
     // Discovery endpoint is public and should work without A2A-Version
     let router = build_router(test_state());
@@ -260,7 +260,7 @@ async fn agent_card_does_not_require_version_header() {
 // Content-Type validation
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_with_wrong_content_type_is_rejected() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -273,7 +273,7 @@ async fn post_with_wrong_content_type_is_rejected() {
     assert_http_error(&body, "INVALID_ARGUMENT", "CONTENT_TYPE_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_without_content_type_allowed_for_empty_body_actions() {
     // POST without Content-Type (e.g., cancel with empty body) should be allowed
     let router = build_router(test_state());
@@ -288,7 +288,7 @@ async fn post_without_content_type_allowed_for_empty_body_actions() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_with_xml_content_type_is_content_type_not_supported() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -301,7 +301,7 @@ async fn post_with_xml_content_type_is_content_type_not_supported() {
     assert_http_error(&body, "INVALID_ARGUMENT", "CONTENT_TYPE_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_with_json_lookalike_content_type_is_rejected() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -314,7 +314,7 @@ async fn post_with_json_lookalike_content_type_is_rejected() {
     assert_http_error(&body, "INVALID_ARGUMENT", "CONTENT_TYPE_NOT_SUPPORTED");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_with_a2a_json_media_type_and_charset_succeeds() {
     // Spec Section 14.1 registers application/a2a+json; Section 11.1 says
     // it SHOULD be used for HTTP+JSON requests.
@@ -334,7 +334,7 @@ async fn post_with_a2a_json_media_type_and_charset_succeeds() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_with_json_content_type_succeeds() {
     let router = build_router(test_state());
     let req = Request::post("/message:send")
@@ -346,7 +346,7 @@ async fn post_with_json_content_type_succeeds() {
     assert_eq!(status, 200);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_requests_do_not_need_content_type() {
     let router = build_router(test_state());
     let req = Request::get("/tasks")
@@ -364,7 +364,7 @@ async fn get_requests_do_not_need_content_type() {
 /// other client gets `application/json`; event streams keep
 /// `text/event-stream`. The JSON-RPC binding is always `application/json`
 /// (Section 9.1).
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn json_response_media_type_follows_accept() {
     let content_type = |resp: &axum::response::Response| {
         resp.headers()
@@ -505,7 +505,7 @@ async fn json_response_media_type_follows_accept() {
 /// The well-known agent card follows `Accept` like every HTTP+JSON
 /// response, with or without `A2A-Version` and whatever the features:
 /// `application/a2a+json` only for a client that asks for it.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn agent_card_media_type_follows_accept() {
     for version in [None, Some("1.0")] {
         for (accept, expected) in [
@@ -555,7 +555,7 @@ async fn agent_card_media_type_follows_accept() {
 /// With `compat-v03`, a v0.3 request (no `A2A-Version`) keeps the
 /// `application/json` responses those clients were written against.
 #[cfg(feature = "compat-v03")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn legacy_v03_responses_keep_application_json() {
     let router = build_router(test_state());
     let req = Request::get("/tasks/nope").body(Body::empty()).unwrap();
