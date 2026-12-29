@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = { workspace = true }
 turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }

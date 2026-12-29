@@ -9,8 +9,11 @@
 //! README.md §"Splitting for production".
 
 use callback_agent::{CallbackExecutor, spawn_webhook_receiver};
+use rustls_platform_verifier::BuilderVerifierExt;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use turul_a2a::A2aServer;
+use turul_a2a::push::PushTransport;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_rt::net::Net;
 
@@ -51,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = A2aServer::builder()
         .executor(CallbackExecutor { delay_ms: 1500 })
         .storage(storage.clone())
-        .push_delivery_store(storage)
+        .push_delivery_store(storage, push_transport()?)
         .allow_insecure_push_urls(true) // localhost demo; NEVER in production
         .bind(([0, 0, 0, 0], AGENT_PORT))
         .build()?;
@@ -82,4 +85,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     server.run().await?;
     Ok(())
+}
+
+/// Posts from this runtime, trusting what the operating system trusts.
+fn push_transport() -> Result<PushTransport, Box<dyn std::error::Error>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(PushTransport::new(Net::current()?, Arc::new(tls))?)
 }

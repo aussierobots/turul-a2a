@@ -38,7 +38,10 @@
 //!      batch size so a post-outage backlog recovers over several
 //!      ticks rather than overwhelming the Lambda.
 
+use rustls_platform_verifier::BuilderVerifierExt;
 use std::sync::Arc;
+use turul_a2a::push::PushTransport;
+use turul_rt::net::Net;
 
 use aws_lambda_events::event::eventbridge::EventBridgeEvent;
 use lambda_runtime::{Error, LambdaEvent, service_fn};
@@ -106,6 +109,7 @@ fn build_handler() -> Result<LambdaScheduledRecoveryHandler, Error> {
         delivery_cfg,
         None,
         format!("scheduled-worker-{}", instance_tag()),
+        push_transport()?,
     ));
     // Deliveries run on this scope, which lasts as long as the process.
     let (scope, service) = Service::on(RuntimeHandle::current());
@@ -134,6 +138,16 @@ fn instance_tag() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{now:x}-{}", std::process::id())
+}
+
+/// Posts from this runtime, trusting what the operating system trusts.
+fn push_transport() -> Result<PushTransport, Box<dyn std::error::Error + Send + Sync>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(PushTransport::new(Net::current()?, Arc::new(tls))?)
 }
 
 #[cfg(test)]

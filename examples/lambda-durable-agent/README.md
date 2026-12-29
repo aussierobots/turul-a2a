@@ -408,7 +408,7 @@ The two builders differ by exactly one line:
 - **Request Lambda (`lambda-durable-agent`)** calls `.with_sqs_return_immediately(queue_url, sqs)` because it *enqueues* durable jobs onto SQS. The builder flips `supports_return_immediately` as a side effect of supplying the queue (capability, not intent).
 - **Consumer Lambda (`lambda-durable-worker`)** does **not** call `.with_sqs_return_immediately(...)`. A worker never enqueues — it only reads jobs an SQS event-source mapping delivers to it and runs their executors. The runner method (`handler.run_sqs_only().await`) is what wires the SQS event loop.
 
-If the deployment needs push-notification delivery, wire `.push_delivery_store(storage.clone())` on both builders and flip `.with_push_dispatch_enabled(true)` on the storage so terminal commits write pending-dispatch markers (ADR-013 §4.3). This demo does not register push configs, so both builders omit push-delivery wiring.
+If the deployment needs push-notification delivery, wire `.push_delivery_store(..)` on both builders (the self-hosted one also takes a `PushTransport`) and flip `.with_push_dispatch_enabled(true)` on the storage so terminal commits write pending-dispatch markers (ADR-013 §4.3). This demo does not register push configs, so both builders omit push-delivery wiring.
 
 ## Behavior table
 

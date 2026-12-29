@@ -52,7 +52,7 @@ pub type OutboundUrlValidator = Arc<dyn Fn(&Url) -> Result<(), String> + Send + 
 #[non_exhaustive]
 pub enum SsrfDecision {
     /// Allowed. `resolved_ip` is the IP the worker should connect
-    /// to directly (bypassing re-resolution on the reqwest side so
+    /// to directly (bypassing re-resolution in the transport so
     /// a DNS rebind cannot swap destinations).
     Allow {
         /// Address that passed the blocklist checks.

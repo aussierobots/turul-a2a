@@ -155,7 +155,7 @@ Google well-known types `google.protobuf.Struct` / `Value` map to `pbjson_types`
 
 - **Agent card**: `capabilities.pushNotifications = true` (`AgentCardBuilder::push_notifications(true)`). Without it every push-config operation, and any inline `taskPushNotificationConfig`, is refused with `PushNotificationNotSupportedError` (A2A v1.0.1 §3.3.4).
 - **Storage**: `InMemoryA2aStorage::new().with_push_dispatch_enabled(true)` (and equivalents per backend) so atomic commits write the pending-dispatch marker.
-- **Builder**: `.push_delivery_store(storage.clone())` to register the consumer.
+- **Builder**: `.push_delivery_store(storage.clone(), transport)` to register the consumer, with a `PushTransport` made from the outbound connector and TLS configuration.
 
 The builder rejects inconsistent storage/builder configurations (ADR-013 §4.3); it does not cross-check the card flag. Non-push adopters need none of the three. The same rule applies to the other capability flags: `streaming` gates SendStreamingMessage/SubscribeToTask and `extendedAgentCard` gates GetExtendedAgentCard, and an unset flag means unsupported.
 

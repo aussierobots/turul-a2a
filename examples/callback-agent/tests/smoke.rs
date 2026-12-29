@@ -16,6 +16,7 @@
 //! at test end — no leaked listening sockets.
 
 use std::time::Duration;
+use turul_a2a::push::PushTransport;
 
 use callback_agent::{CallbackExecutor, ReceivedWebhook, TOKEN_HEADER, spawn_webhook_receiver};
 use std::sync::Arc;
@@ -30,6 +31,17 @@ use turul_rt::net::Net;
 fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
     let connector = TcpConnector::new(Net::current().unwrap());
     Arc::new(Client::builder().connector(connector).build().unwrap())
+}
+
+/// The receiver speaks plain HTTP, so no certificate is trusted.
+fn push_transport() -> PushTransport {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    PushTransport::new(Net::current().expect("a runtime"), Arc::new(tls)).expect("transport")
 }
 
 const TEST_TOKEN: &str = "smoke-secret-correct";
@@ -54,7 +66,7 @@ async fn terminal_fires_webhook_and_token_is_validated() {
     let server = A2aServer::builder()
         .executor(CallbackExecutor { delay_ms: 500 })
         .storage(storage.clone())
-        .push_delivery_store(storage)
+        .push_delivery_store(storage, push_transport())
         .allow_insecure_push_urls(true)
         .bind(([127, 0, 0, 1], 0))
         .build()

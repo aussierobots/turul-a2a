@@ -182,3 +182,16 @@ pub fn service() -> turul_a2a::server::Service {
 mod oneshot;
 #[allow(unused_imports)]
 pub use oneshot::Oneshot;
+
+/// A push transport on the current runtime; the test receivers speak plain HTTP.
+pub fn push_transport() -> turul_a2a::push::PushTransport {
+    let provider =
+        std::sync::Arc::new(turul_http::tls::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = turul_http::tls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(turul_http::tls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let net = turul_rt::net::Net::current().expect("a runtime");
+    turul_a2a::push::PushTransport::new(net, std::sync::Arc::new(tls)).expect("transport")
+}

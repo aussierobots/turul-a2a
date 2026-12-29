@@ -39,7 +39,10 @@
 //! 4. Grant the execution role `Put/Delete` on the deliveries and
 //!    pending-dispatch tables plus `Get`/`Query` on the tasks table.
 
+use rustls_platform_verifier::BuilderVerifierExt;
 use std::sync::Arc;
+use turul_a2a::push::PushTransport;
+use turul_rt::net::Net;
 
 use aws_lambda_events::event::dynamodb::Event as DynamoDbEvent;
 use aws_lambda_events::event::streams::DynamoDbEventResponse;
@@ -104,6 +107,7 @@ fn build_handler() -> Result<LambdaStreamRecoveryHandler, Error> {
         delivery_cfg,
         None,
         format!("stream-worker-{}", uuid_v7()),
+        push_transport()?,
     ));
     // Deliveries run on this scope, which lasts as long as the process.
     let (scope, service) = Service::on(RuntimeHandle::current());
@@ -129,6 +133,16 @@ fn uuid_v7() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{now:x}-{}", std::process::id())
+}
+
+/// Posts from this runtime, trusting what the operating system trusts.
+fn push_transport() -> Result<PushTransport, Box<dyn std::error::Error + Send + Sync>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(PushTransport::new(Net::current()?, Arc::new(tls))?)
 }
 
 #[cfg(test)]

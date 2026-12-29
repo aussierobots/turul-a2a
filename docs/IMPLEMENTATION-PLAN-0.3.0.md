@@ -198,7 +198,7 @@
 
 - [ ] **Step 1:** Port the delivery tests. Add `a_name_that_moves_after_validation_is_not_followed`, `two_deliveries_to_one_host_use_two_connections`, `the_certificate_is_checked_against_the_name_and_not_the_address`, `a_failed_handshake_is_not_retried`, `a_redirect_is_not_followed`, `bearer_authentication_on_the_native_backend_is_refused_by_build`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Implement ADR-034 section 8. A handshake failure is an `HttpError::Connect` whose `io::Error` holds a `rustls::Error`, or that happened after the wrapper's own connect succeeded. The wrapper forwards `Connect::runtime`.
+- [ ] **Step 3:** Implement ADR-034 section 8. A handshake failure is an `HttpError::Connect` whose `io::Error` holds a `rustls::Error`. The wrapper forwards `Connect::runtime`.
 - [ ] **Step 4:** Run the tests. Expected: PASS, and `cargo tree -p turul-a2a -e normal` without `reqwest`.
 - [ ] **Step 5:** Commit: `Push delivery on turul-http`.
 

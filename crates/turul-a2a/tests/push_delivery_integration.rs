@@ -91,6 +91,7 @@ fn fast_worker(store: Arc<InMemoryA2aStorage>, max_attempts: u32) -> PushDeliver
         test_config(max_attempts, |_| {}),
         None,
         format!("instance-{}", uuid::Uuid::now_v7()),
+        common::push_transport(),
     )
 }
 
@@ -505,7 +506,7 @@ impl PushDnsResolver for PinResolver {
 }
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
-async fn reqwest_connects_to_validated_ip_not_system_dns() {
+async fn a_delivery_connects_to_the_validated_address_not_system_dns() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/webhook"))
@@ -805,7 +806,13 @@ async fn terminal_persist_failure_becomes_transient_not_succeeded() {
     cfg.claim_expiry = Duration::from_secs(60);
     cfg.max_payload_bytes = 64 * 1024;
     cfg.allow_insecure_urls = true;
-    let worker = PushDeliveryWorker::new(store, cfg, None, "instance-fail".into());
+    let worker = PushDeliveryWorker::new(
+        store,
+        cfg,
+        None,
+        "instance-fail".into(),
+        common::push_transport(),
+    );
 
     let target = sentinel_target(&server.uri());
 
@@ -897,6 +904,7 @@ async fn reclaim_sweep_redispatches_after_persistent_terminal_failure() {
         cfg,
         None,
         "instance-A".into(),
+        common::push_transport(),
     ));
 
     let push_storage: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> = inner.clone();
@@ -1050,7 +1058,13 @@ async fn terminal_persist_recovers_after_transient_blip() {
     cfg.claim_expiry = Duration::from_secs(60);
     cfg.max_payload_bytes = 64 * 1024;
     cfg.allow_insecure_urls = true;
-    let worker = PushDeliveryWorker::new(store, cfg, None, "instance-blip".into());
+    let worker = PushDeliveryWorker::new(
+        store,
+        cfg,
+        None,
+        "instance-blip".into(),
+        common::push_transport(),
+    );
     let target = sentinel_target(&server.uri());
 
     let report = worker.deliver(&target, b"{}").await;
@@ -1098,7 +1112,13 @@ async fn stale_claim_on_terminal_write_becomes_claim_lost() {
     cfg.claim_expiry = Duration::from_secs(60);
     cfg.max_payload_bytes = 64 * 1024;
     cfg.allow_insecure_urls = true;
-    let worker = PushDeliveryWorker::new(store, cfg, None, "instance-stale".into());
+    let worker = PushDeliveryWorker::new(
+        store,
+        cfg,
+        None,
+        "instance-stale".into(),
+        common::push_transport(),
+    );
     let target = sentinel_target(&server.uri());
 
     let report = worker.deliver(&target, b"{}").await;
@@ -1356,6 +1376,7 @@ async fn redispatch_read_error_leaves_row_reclaimable() {
         cfg,
         None,
         "instance-rd".into(),
+        common::push_transport(),
     ));
 
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
@@ -1500,6 +1521,7 @@ async fn pending_dispatch_marker_recovers_persistent_list_configs_outage() {
         cfg,
         None,
         "instance-pd".into(),
+        common::push_transport(),
     ));
 
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
@@ -1646,6 +1668,7 @@ async fn initial_dispatch_retries_list_configs_on_transient_failure() {
         cfg,
         None,
         "instance-ld".into(),
+        common::push_transport(),
     ));
 
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
@@ -1831,8 +1854,14 @@ fn live_worker_with_cache(
         }
     });
     Arc::new(
-        PushDeliveryWorker::new(store.clone(), cfg, None, "instance-live".into())
-            .with_target_lookup(DeliveryTargetLookup::new(store.clone(), store.clone())),
+        PushDeliveryWorker::new(
+            store.clone(),
+            cfg,
+            None,
+            "instance-live".into(),
+            common::push_transport(),
+        )
+        .with_target_lookup(DeliveryTargetLookup::new(store.clone(), store.clone())),
     )
 }
 
@@ -2112,12 +2141,14 @@ async fn failed_delivery_is_removed_by_cleanup_once_retention_ends() {
         }),
         None,
         "instance-kept".into(),
+        common::push_transport(),
     );
     let expiring = PushDeliveryWorker::new(
         store.clone(),
         test_config(3, |c| c.failed_delivery_retention = Duration::ZERO),
         None,
         "instance-expiring".into(),
+        common::push_transport(),
     );
     let kept_target = sentinel_target(&server.uri());
     let expiring_target = sentinel_target(&server.uri());
@@ -2172,6 +2203,7 @@ async fn read_timeout_bounds_a_silent_receiver() {
         }),
         None,
         "instance-read-timeout".into(),
+        common::push_transport(),
     );
     let target = sentinel_target(&server.uri());
 
@@ -2260,6 +2292,7 @@ async fn ssrf_blocked_destinations_are_never_posted() {
             test_config(3, |c| c.allow_insecure_urls = false),
             None,
             "instance-ssrf".into(),
+            common::push_transport(),
         )
         .with_dns_resolver(Arc::new(PinResolver {
             ip: ip.parse().unwrap(),
@@ -2302,6 +2335,7 @@ async fn outbound_allowlist_refuses_before_dns() {
         test_config(3, |c| c.allow_insecure_urls = false),
         Some(validator),
         "instance-allowlist".into(),
+        common::push_transport(),
     )
     .with_dns_resolver(Arc::new(PinResolver {
         ip: "203.0.113.10".parse().unwrap(),

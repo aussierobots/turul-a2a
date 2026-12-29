@@ -53,7 +53,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
 turul-rt = { workspace = true }
-turul-http = { workspace = true, features = ["hyper"] }
+turul-http = { workspace = true, features = ["hyper", "tls"] }
 turul-sse = { workspace = true, features = ["stream"] }
 tower = { workspace = true, optional = true }
 percent-encoding = { workspace = true }
@@ -65,10 +65,6 @@ tokio-stream = { workspace = true }
 sqlx = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
 aws-sdk-dynamodb = { workspace = true, optional = true }
-# Push delivery worker: outbound HTTP client.
-reqwest = { workspace = true }
-# Push delivery worker: classify TLS handshake failures as permanent.
-rustls = { workspace = true }
 # Retry jitter (push delivery).
 rand = { workspace = true }
 # gRPC transport; optional — activated by `grpc` feature.
@@ -91,6 +87,8 @@ turul-a2a-client = { workspace = true }
 turul-a2a-auth = { workspace = true }
 secrecy = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { workspace = true }
 # Structured-event capture for observability-contract tests.
 tracing-subscriber = { workspace = true }
 # Mock HTTP server for push-delivery integration tests.

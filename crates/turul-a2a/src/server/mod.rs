@@ -224,6 +224,7 @@ pub struct A2aServerBuilder {
     atomic_store: Option<Arc<dyn A2aAtomicStore>>,
     cancellation_supervisor: Option<Arc<dyn crate::storage::A2aCancellationSupervisor>>,
     push_delivery_store: Option<Arc<dyn crate::push::A2aPushDeliveryStore>>,
+    push_transport: Option<crate::push::PushTransport>,
     bind_addr: SocketAddr,
     middleware: Vec<Arc<dyn A2aMiddleware>>,
     runtime_config: RuntimeConfig,
@@ -245,6 +246,7 @@ impl A2aServerBuilder {
             atomic_store: None,
             cancellation_supervisor: None,
             push_delivery_store: None,
+            push_transport: None,
             bind_addr: ([0, 0, 0, 0], 3000).into(),
             middleware: vec![],
             runtime_config: RuntimeConfig::default(),
@@ -664,8 +666,10 @@ impl A2aServerBuilder {
     pub fn push_delivery_store(
         mut self,
         store: impl crate::push::A2aPushDeliveryStore + 'static,
+        transport: crate::push::PushTransport,
     ) -> Self {
         self.push_delivery_store = Some(Arc::new(store));
+        self.push_transport = Some(transport);
         self
     }
 
@@ -864,6 +868,10 @@ impl A2aServerBuilder {
                     delivery_cfg,
                     self.outbound_url_validator.clone(),
                     instance_id,
+                    // Set together with the store.
+                    self.push_transport.clone().ok_or_else(|| {
+                        A2aError::Internal("push delivery has no transport".into())
+                    })?,
                 );
 
                 Some(Arc::new(crate::push::PushDispatcher::new(
@@ -1805,7 +1813,7 @@ mod tests {
         let server = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .build()
             .expect("build must succeed");
         assert!(server.state.push_delivery_store.is_some());
@@ -1834,7 +1842,7 @@ mod tests {
             .event_store(storage.clone())
             .atomic_store(storage.clone())
             .cancellation_supervisor(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .build();
         let err = match res {
             Err(e) => e.to_string(),
@@ -1881,7 +1889,7 @@ mod tests {
         let res = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .build();
         assert!(res.is_ok(), "push fully wired must build: {:?}", res.err());
     }
@@ -1914,7 +1922,7 @@ mod tests {
         let res = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .push_max_attempts(10)
             .push_backoff_cap(Duration::from_secs(60))
             // 10 * 60s = 600s — equal to claim expiry, which is <=, so rejected.
@@ -1987,7 +1995,7 @@ mod tests {
         let server = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .middleware(Arc::new(ContribMiddleware))
             .build()
             .expect("build must succeed");
@@ -2013,7 +2021,7 @@ mod tests {
         let server = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .build()
             .expect("build must succeed");
         let (state, had_security) = server.augmented_state();
@@ -2028,7 +2036,7 @@ mod tests {
         let server = A2aServer::builder()
             .executor(DummyExecutor)
             .storage(storage.clone())
-            .push_delivery_store(storage)
+            .push_delivery_store(storage, crate::push::test_transport())
             .push_max_attempts(5)
             .push_backoff_cap(Duration::from_secs(60))
             .push_claim_expiry(Duration::from_secs(5 * 60 + 1))

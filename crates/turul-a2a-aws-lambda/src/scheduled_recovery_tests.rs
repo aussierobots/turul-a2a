@@ -47,6 +47,7 @@ async fn build_stack() -> (
         cfg,
         None,
         "scheduled-recovery-test".into(),
+        push_transport(),
     ));
     let dispatcher = Arc::new(PushDispatcher::new(
         worker,
@@ -270,6 +271,7 @@ async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
         cfg,
         None,
         "flaky-sched-test".into(),
+        push_transport(),
     ));
     let push_storage: Arc<dyn A2aPushNotificationStorage> = storage.clone();
     let dispatcher = Arc::new(PushDispatcher::new(
@@ -559,4 +561,17 @@ async fn scheduled_sweep_without_idle_timeout_cancels_nothing() {
         task.status().unwrap().state().unwrap(),
         TaskState::InputRequired
     );
+}
+
+/// A push transport on the current runtime; the test receivers speak plain HTTP.
+fn push_transport() -> turul_a2a::push::PushTransport {
+    let provider =
+        std::sync::Arc::new(turul_http::tls::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = turul_http::tls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(turul_http::tls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let net = turul_rt::net::Net::current().expect("a runtime");
+    turul_a2a::push::PushTransport::new(net, std::sync::Arc::new(tls)).expect("transport")
 }

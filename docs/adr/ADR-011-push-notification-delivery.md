@@ -155,7 +155,7 @@ Per-delivery retry schedule (default; deployment-configurable):
 - `push_backoff_cap: Duration` — default 60s (max single wait).
 - `push_backoff_jitter: f32` — default 0.25.
 - `push_request_timeout: Duration` — default 30s (single POST: connect, send and the full response).
-- `push_read_timeout: Duration` — default 30s. Longest the POST waits with nothing arriving from the receiver (status line and headers, then each body read); a receiver that accepts and stalls fails the attempt with class `Timeout`.
+- `push_read_timeout: Duration` — default 30s. With the connect timeout it bounds the wait for the status line and headers; a receiver that accepts and stalls fails the attempt with class `Timeout`. The body is not read.
 - `push_claim_expiry: Duration` — default 10 minutes. **MUST exceed the retry horizon** so re-claim by another instance does not race live retries. The builder validates this constraint at construction time.
 
 Deployments that want near-message-queue reliability (covering longer outages) should extend `push_max_attempts` and `push_claim_expiry` together. Deployments that want fire-and-forget best-effort can shorten both. The framework refuses configurations where `push_claim_expiry < max_horizon`.
@@ -217,7 +217,7 @@ When a delivery gives up after `push_max_attempts`, the claim record transitions
 
 ### 6. Failure Isolation
 
-Per-config delivery runs in its own tokio task, spawned by the dispatcher. One config's failure/slowness does not affect others. Each attempt builds its own `reqwest::Client` pinned to the IP that passed the SSRF check (R3 point 2); there is no shared client or connection pool.
+Per-config delivery runs in its own tokio task, spawned by the dispatcher. One config's failure/slowness does not affect others. Each attempt builds its own `turul-http` client whose connector dials only the IP that passed the SSRF check (R3 point 2); there is no shared client or connection pool.
 
 **If a config repeatedly fails**: retry attempts per delivery are bounded (§5). There is no circuit-breaker in 0.1.x — every event triggers the full retry chain. Adopters whose webhooks are persistently down will see sustained background load, logged at WARN on each giveup. A future ADR can add a circuit-breaker (e.g., "skip delivery for this config for 10 minutes after N consecutive giveups") if needed.
 
@@ -407,7 +407,7 @@ If no configs are registered, the event is effectively dropped from the push per
 
 17. **SSRF blocklist** — `push_delivery_integration::ssrf_blocked_destinations_are_never_posted`: https URLs resolving to `127.0.0.1`, `10.0.0.5`, `169.254.169.254`, `::1`, `::` with insecure URLs disallowed → `GaveUp(SsrfBlocked)`, class `SSRFBlocked`, attempt count 0 (no POST). Range coverage: `push::ssrf::tests`.
 
-18. **DNS rebinding defense** — `push_delivery_integration::reqwest_connects_to_validated_ip_not_system_dns`: the POST connects to the validated IP for an unresolvable hostname, one resolution per attempt.
+18. **DNS rebinding defense** — `push_delivery_integration::a_delivery_connects_to_the_validated_address_not_system_dns`: the POST connects to the validated IP for an unresolvable hostname, one resolution per attempt.
 
 19. **Outbound allowlist hook** — `push_delivery_integration::outbound_allowlist_refuses_before_dns`: refused host → `GaveUp(SsrfBlocked)`, never resolved, no POST. Through the builders: `push_dispatcher_server_tests::builder_outbound_url_validator_refuses_unlisted_webhooks` — the refused config is an SSRF-blocked failed delivery with no POST, the allowed config on the same task is delivered.
 
@@ -475,14 +475,14 @@ Framework-enforced production protections:
 2. **DNS-rebinding defense**:
    - Resolve the hostname exactly once per POST attempt.
    - Validate each resolved IP against the blocklist above.
-   - Connect to a specific IP (using a custom `reqwest::Resolver`), not the hostname, so a subsequent DNS swap cannot swap the destination between the check and the connect.
+   - Connect to a specific IP (the transport's connector is given only that address), not the hostname, so a subsequent DNS swap cannot swap the destination between the check and the connect.
    - Preserve `Host:` header + SNI for virtual hosting on the real destination.
 
-3. **Redirects**: not followed automatically (reqwest config `.redirect(Policy::none())`). Any 3xx is recorded as success per §5 (rationale: some webhook services 301 to a success page). Never follow — the redirect target could be internal.
+3. **Redirects**: not followed. Any 3xx is recorded as success per §5 (rationale: some webhook services 301 to a success page). Never follow — the redirect target could be internal.
 
 4. **Timeouts** (each configurable):
    - `push_connect_timeout`: 5 seconds default. Fails fast on unreachable hosts.
-   - `push_read_timeout`: 30 seconds default. Bounds each wait for the receiver's response (headers, then each body read), independent of the connect timeout (amended 2026-10-22).
+   - `push_read_timeout`: 30 seconds default. Added to the connect timeout, bounds the wait for the response status and headers.
    - Total timeout (connect + TLS + write + read): enforced by `push_request_timeout` (already defined), 30s default.
 
 5. **Request body size cap**: `push_max_payload_bytes`, 1 MiB default. If the serialized Task exceeds this, the delivery records `PayloadTooLarge` (§5b error class) and is given up without POSTing. Prevents the framework from spraying multi-MB payloads at webhooks that can't handle them and from consuming excessive network bandwidth on chunk-heavy tasks.
@@ -494,7 +494,7 @@ Framework-enforced production protections:
 **R3b — TLS requirement for delivery URLs**. A2A spec §7.1 mandates TLS 1.2+ for A2A transport. Push delivery is an outbound A2A-adjacent HTTP flow. Policy:
 - **Production**: the framework enforces `https://` at delivery time. A config registered with `http://` succeeds at CRUD (no validation at registration to keep CRUD simple and backend-portable) but the delivery worker refuses to POST, logs WARN (`turul_a2a::push_non_https_url`, by `config_id` — the URL may carry secrets), and records the claim as `Abandoned { reason: NonHttpsUrlInProduction }`. Abandoned rows are not failed deliveries, so `list_failed_deliveries` does not list it. Pinned by `push::delivery::tests::non_https_url_in_production_is_abandoned_without_post`.
 - **Development / test**: `allow_insecure_push_urls` (see R3 point 7) permits `http://` delivery for localhost testing. Must be set explicitly per-deployment.
-- No automatic cert pinning, no mTLS delivery in 0.1.x. The reqwest default (rustls + system roots) handles standard TLS. A handshake the client rejects is a permanent failure (§5).
+- No automatic cert pinning, no mTLS delivery in 0.1.x. Which certificates are trusted is the application's `rustls` configuration. A handshake the client rejects is a permanent failure (§5).
 
 **R4 — Outbound redirects hit internal endpoints (open redirect into SSRF)**. Mitigated: delivery does NOT follow redirects (§5). Non-2xx/3xx are errors; 3xx treated as opaque success per §5. Webhooks that legitimately 301-redirect will receive a single POST and a logged "unexpected 3xx" info — this is intentional.
 
@@ -549,3 +549,4 @@ Framework-enforced production protections:
 - 2026-11-16 — `LambdaA2aServerBuilder::outbound_url_validator` removed with the request Lambda's dispatcher (ADR-013 §4.4); Lambda deployments pass the validator to the recovery workers' `PushDeliveryWorker::new`. §13 #19 and §14 updated.
 - 2026-11-18 — `PushDeliveryWorker::new` returns `Self`; its `Result<Self, String>` could never be `Err`. The outcome-persist retry sleeps are 150 ms then 500 ms (an unused 50 ms entry removed).
 - 2026-12-29 — The reclaim loop is started by `build()` and runs on the server's task scope (ADR-034).
+- 2026-12-29 — Delivery posts over an application-supplied `PushTransport` (ADR-034 §8) in place of `reqwest`; where §13 and R3 name `reqwest`, the transport does the same work: pinned address, no redirects, certificate checked against the URL’s name.

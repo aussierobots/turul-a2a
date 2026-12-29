@@ -32,20 +32,25 @@
 //! - Single-config, single-event delivery. The dispatcher chooses
 //!   which events trigger which configs; this worker doesn't
 //!   enumerate.
-//! - No redirect following (`Policy::none`): a redirect target could
+//! - No redirect following: a redirect target could
 //!   be an internal address the SSRF check never saw.
 //! - DNS resolved once per attempt via [`PushDnsResolver`]; the
-//!   reqwest client is rebuilt per attempt with a `resolve` override
+//!   attempt uses a client of its own that dials only that address
 //!   pinning the validated IP, so the TCP connect cannot be swapped
 //!   to a different host between validation and dial.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use http::StatusCode;
 use rand::RngExt;
+use turul_http::Body;
+use turul_rt_core::RuntimeHandle;
 use url::Url;
+
+use crate::push::PushTransport;
 
 use crate::push::claim::{
     A2aPushDeliveryStore, AbandonedReason, DeliveryClaim, DeliveryErrorClass, DeliveryOutcome,
@@ -193,10 +198,10 @@ pub trait PushDnsResolver: Send + Sync {
     ) -> futures::future::BoxFuture<'_, Result<Vec<IpAddr>, String>>;
 }
 
-/// Default resolver using `tokio::net::lookup_host`.
-pub struct TokioDnsResolver;
+/// Default resolver: the system's, on one of the runtime's blocking threads.
+pub struct SystemDnsResolver;
 
-impl PushDnsResolver for TokioDnsResolver {
+impl PushDnsResolver for SystemDnsResolver {
     fn resolve(
         &self,
         host: &str,
@@ -204,12 +209,15 @@ impl PushDnsResolver for TokioDnsResolver {
     ) -> futures::future::BoxFuture<'_, Result<Vec<IpAddr>, String>> {
         let host = host.to_string();
         Box::pin(async move {
-            let ips: Vec<IpAddr> = tokio::net::lookup_host((host.as_str(), port))
+            RuntimeHandle::current()
+                .spawn_blocking(move || {
+                    let found = (host.as_str(), port).to_socket_addrs()?;
+                    Ok::<_, std::io::Error>(found.map(|sa| sa.ip()).collect())
+                })
+                .map_err(|e| e.to_string())?
                 .await
                 .map_err(|e| e.to_string())?
-                .map(|sa| sa.ip())
-                .collect();
-            Ok(ips)
+                .map_err(|e| e.to_string())
         })
     }
 }
@@ -363,6 +371,8 @@ pub struct PushDeliveryWorker {
     pub outbound_validator: Option<OutboundUrlValidator>,
     /// Identifier this worker presents as claimant on delivery claims.
     pub instance_id: String,
+    /// How the POSTs leave the process.
+    transport: PushTransport,
     /// Pre-attempt existence checks. `None` skips them (a worker
     /// driven directly, without a dispatcher, has no stores to read).
     /// Set through [`Self::with_target_lookup`].
@@ -372,26 +382,24 @@ pub struct PushDeliveryWorker {
 }
 
 impl PushDeliveryWorker {
-    /// Construct a worker. HTTP clients are built fresh on every POST
-    /// (see [`Self::deliver`]) so each attempt carries its own DNS
-    /// override pinning the validated IP. Shared client state would
-    /// risk cross-target DNS cache pollution when the worker handles
-    /// deliveries to different hosts back-to-back.
+    /// Construct a worker that posts over `transport`.
     ///
-    /// Per-attempt client config:
+    /// Per attempt:
     /// - Connect timeout: `connect_timeout`.
-    /// - Read timeout (receiver silent): `read_timeout`.
-    /// - Total timeout: `request_timeout`.
-    /// - Redirects: none (HTTP redirects are SSRF risk on push delivery).
+    /// - Wait for the response status: `request_timeout`, and no longer than
+    ///   `connect_timeout` plus `read_timeout`.
+    /// - Redirects: not followed (they are an SSRF risk on push delivery).
     pub fn new(
         push_delivery_store: Arc<dyn A2aPushDeliveryStore>,
         config: PushDeliveryConfig,
         outbound_validator: Option<OutboundUrlValidator>,
         instance_id: String,
+        transport: PushTransport,
     ) -> Self {
         Self {
             push_delivery_store,
-            dns_resolver: Arc::new(TokioDnsResolver),
+            transport,
+            dns_resolver: Arc::new(SystemDnsResolver),
             config,
             outbound_validator,
             instance_id,
@@ -667,7 +675,7 @@ impl PushDeliveryWorker {
                             )
                             .await;
                     }
-                    tokio::time::sleep(self.backoff_for(new_count)).await;
+                    pause(self.backoff_for(new_count)).await;
                     continue;
                 }
             }
@@ -743,7 +751,7 @@ impl PushDeliveryWorker {
 
         for attempt in 0..=RETRY_SLEEPS.len() {
             if let Some(sleep) = attempt.checked_sub(1).map(|i| RETRY_SLEEPS[i]) {
-                tokio::time::sleep(sleep).await;
+                pause(sleep).await;
             }
             match self
                 .push_delivery_store
@@ -824,39 +832,14 @@ impl PushDeliveryWorker {
         target: &PushTarget,
         payload: &[u8],
         resolved_ip: IpAddr,
-    ) -> Result<reqwest::StatusCode, DeliveryErrorClass> {
-        // DNS rebinding defence: the POST MUST connect to the IP we
-        // validated against the SSRF guard, not whatever a later DNS
-        // lookup might return. `reqwest::ClientBuilder::resolve` installs
-        // a host-level DNS override on the client, bypassing the system
-        // resolver for that hostname while leaving the `Host` header and
-        // SNI name intact (reqwest intercepts only TCP dial resolution —
-        // the URL's host string is still used for TLS/Host). Port 0
-        // means "use the URL's port", which is what we want.
-        //
-        // A fresh client per attempt is intentional: deliveries target
-        // arbitrary (potentially different) hosts, and mixing DNS
-        // overrides on a shared client would risk cross-talk. Per-attempt
-        // construction is a few microseconds — negligible next to the
-        // retry backoff.
-        let host = target
-            .url
-            .host_str()
-            .ok_or(DeliveryErrorClass::NetworkError)?
-            .to_string();
-        let pinned = SocketAddr::new(resolved_ip, 0);
-
-        let client = reqwest::Client::builder()
-            .connect_timeout(self.config.connect_timeout)
-            .read_timeout(self.config.read_timeout)
-            .timeout(self.config.request_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve(&host, pinned)
-            .build()
-            .map_err(|_| DeliveryErrorClass::NetworkError)?;
-
-        let mut req = client
-            .post(target.url.clone())
+    ) -> Result<StatusCode, DeliveryErrorClass> {
+        // DNS rebinding defence: the transport dials the address validated against the SSRF
+        // guard, while the certificate name and `Host` header still come from the URL.
+        let mut url = target.url.clone();
+        // Credentials in a URL are not sent; a config carries them in `authentication`.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        let mut req = http::Request::post(url.as_str())
             .header(
                 "Content-Type",
                 turul_a2a_types::wire::protocol::MEDIA_TYPE_A2A_JSON,
@@ -884,16 +867,22 @@ impl PushDeliveryWorker {
         if let Some(tok) = &target.token {
             req = req.header("X-Turul-Push-Token", tok.expose());
         }
+        let request = req
+            .body(Body::from(payload.to_vec()))
+            .map_err(|_| DeliveryErrorClass::NetworkError)?;
 
-        let resp = req.body(payload.to_vec()).send().await;
-
-        match resp {
-            Ok(r) => Ok(r.status()),
-            // TLS first: a handshake failure also reports `is_connect`.
-            Err(e) if is_tls_failure(&e) => Err(DeliveryErrorClass::TlsRejected),
-            Err(e) if e.is_timeout() => Err(DeliveryErrorClass::Timeout),
-            Err(_) => Err(DeliveryErrorClass::NetworkError),
-        }
+        let head_timeout = self
+            .config
+            .request_timeout
+            .min(self.config.connect_timeout + self.config.read_timeout);
+        self.transport
+            .send(
+                resolved_ip,
+                request,
+                self.config.connect_timeout,
+                head_timeout,
+            )
+            .await
     }
 
     fn backoff_for(&self, attempt: u32) -> Duration {
@@ -914,25 +903,9 @@ impl PushDeliveryWorker {
     }
 }
 
-/// Whether `err`, or any error in its source chain, is a TLS handshake
-/// failure (certificate rejected, receiver not speaking TLS). The TLS
-/// stream reports these as a `rustls::Error` wrapped in one or more
-/// `io::Error`s. `io::Error::source` skips the error it wraps, so the
-/// walk steps into each `io::Error`'s wrapped error explicitly.
-fn is_tls_failure(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut current = Some(err);
-    while let Some(e) = current {
-        if e.is::<rustls::Error>() {
-            return true;
-        }
-        current = match e.downcast_ref::<std::io::Error>() {
-            Some(io) => io
-                .get_ref()
-                .map(|inner| inner as &(dyn std::error::Error + 'static)),
-            None => e.source(),
-        };
-    }
-    false
+async fn pause(duration: Duration) {
+    let runtime = RuntimeHandle::current();
+    runtime.sleep_until(runtime.now() + duration).await;
 }
 
 enum ClaimFailure {
@@ -975,7 +948,13 @@ mod tests {
         store: Arc<InMemoryA2aStorage>,
         cfg: PushDeliveryConfig,
     ) -> PushDeliveryWorker {
-        PushDeliveryWorker::new(store, cfg, None, format!("worker-{}", uuid::Uuid::now_v7()))
+        PushDeliveryWorker::new(
+            store,
+            cfg,
+            None,
+            format!("worker-{}", uuid::Uuid::now_v7()),
+            crate::push::test_transport(),
+        )
     }
 
     fn target(url: &str) -> PushTarget {
@@ -992,8 +971,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn backoff_doubles_until_cap() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn backoff_doubles_until_cap() {
         let store = Arc::new(InMemoryA2aStorage::new());
         let cfg = PushDeliveryConfig {
             backoff_base: Duration::from_secs(1),
@@ -1071,22 +1050,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn certificate_rejection_is_a_tls_failure() {
-        // The shape the TLS stream reports: the rustls error inside two
-        // layers of `io::Error`.
-        let cert = std::io::Error::other(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
-        ));
-        assert!(is_tls_failure(&cert));
-        assert!(is_tls_failure(&rustls::Error::InvalidCertificate(
-            rustls::CertificateError::Expired
-        )));
-        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
-        assert!(!is_tls_failure(&refused));
-    }
-
     /// A plain `http://` URL with insecure URLs disallowed is never
     /// POSTed: the delivery is abandoned as `NonHttpsUrlInProduction`
     /// and, being abandoned rather than failed, is not listed as a
@@ -1150,8 +1113,8 @@ mod tests {
     /// A retention meaning "keep" (`Duration::MAX`) is clamped rather
     /// than overflowing, and the result still fits the backends'
     /// microsecond `i64` columns.
-    #[test]
-    fn huge_failed_delivery_retention_is_clamped() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn huge_failed_delivery_retention_is_clamped() {
         let cfg = PushDeliveryConfig {
             failed_delivery_retention: Duration::MAX,
             ..Default::default()

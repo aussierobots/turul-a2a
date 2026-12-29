@@ -289,7 +289,13 @@ async fn request_starts_no_push_fan_out_and_the_stream_worker_delivers_its_marke
     cfg.max_attempts = 1;
     cfg.allow_insecure_urls = true;
     let delivery: Arc<dyn A2aPushDeliveryStore> = Arc::new(storage.clone());
-    let worker = PushDeliveryWorker::new(delivery, cfg, None, "stream-worker".into());
+    let worker = PushDeliveryWorker::new(
+        delivery,
+        cfg,
+        None,
+        "stream-worker".into(),
+        push_transport(),
+    );
     let dispatcher = Arc::new(PushDispatcher::new(
         Arc::new(worker),
         Arc::new(storage.clone()),
@@ -457,4 +463,17 @@ async fn sqs_job_starts_no_push_fan_out_and_leaves_the_marker() {
     settle().await;
     probe.assert_none_ran("SQS push fan-out");
     assert_eq!(markers(&storage, "t-sqs").await.len(), 1);
+}
+
+/// A push transport on the current runtime; the test receivers speak plain HTTP.
+fn push_transport() -> turul_a2a::push::PushTransport {
+    let provider =
+        std::sync::Arc::new(turul_http::tls::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = turul_http::tls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(turul_http::tls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let net = turul_rt::net::Net::current().expect("a runtime");
+    turul_a2a::push::PushTransport::new(net, std::sync::Arc::new(tls)).expect("transport")
 }
