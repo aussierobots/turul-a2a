@@ -87,7 +87,8 @@ A class only separates work when the backend has workers for it. The native back
 
 ### 6. Executors, cancellation and disconnects
 
-- Each executor runs in a `TaskScope` of its own, a child of the server's scope and never of the request's. A client that disconnects does not end a task. Aborting an executor is cancelling its scope.
+- Each executor runs in a `TaskScope` of its own, a child of the server's scope and never of the request's. A client that disconnects does not end a task.
+- The transport drops a handler's future on a disconnect, at `request_timeout` and at the end of the shutdown grace. So everything from a send's first write until its executor is registered or its job is queued runs as one task on the server's scope, and the handler only waits for it. The admission guard of section 7 belongs to that task. Aborting an executor is cancelling its scope.
 - The rules of ADR-012 and ADR-029 on who may commit a terminal, and when, are unchanged. The cancel handler's grace wait and commit also run on the server's scope.
 - `ExecutionContext::cancellation` is `turul_rt_core::CancellationToken`.
 
@@ -95,12 +96,14 @@ A class only separates work when the backend has workers for it. The native back
 
 `shutdown` runs in this order, with a default grace of 30 s (`A2aServerBuilder::shutdown_grace`):
 
-1. Close admission. A send takes an admission guard before its first write and holds it until its executor is registered or its job is queued. After closing, a send gets no guard, writes nothing and is refused: HTTP 503, JSON-RPC -32603, gRPC UNAVAILABLE. At the same moment stop accepting connections, end subscriber streams cleanly on every transport, and report `NOT_SERVING` from gRPC health. A client subscribes again elsewhere and gets a fresh snapshot.
+1. Close admission. A send takes an admission guard before its first write and holds it until its executor is registered or its job is queued. After closing, a send gets no guard, writes nothing and is refused: HTTP 503, JSON-RPC -32603, gRPC UNAVAILABLE. At the same moment call turul-http's `Server::shutdown`, which runs alongside steps 2 to 5: it stops accepting, closes idle connections and lets requests in flight finish. A later send on an idle connection to our own listener therefore meets a closed connection; the 503 is for requests already being read and for applications that host the handler. End subscriber streams cleanly on every transport, and report `NOT_SERVING` from gRPC health. A client subscribes again elsewhere and gets a fresh snapshot.
 2. Wait for the admitted sends, then for the executors in flight, up to the grace.
-3. Trip the token of each executor still running and wait `timeout_abort_grace`. One that honours the token commits its own terminal, normally CANCELED. Abort the rest.
-4. Commit FAILED ("server shut down") through `commit_framework_terminal` for each aborted executor whose task is neither terminal nor waiting on the client.
-5. Let the requests in flight write their answers, then close the HTTP server. turul-http cancels its connections when its own grace ends, so it is given one that outlasts steps 2 to 4.
-6. Stop the background loops.
+3. Trip the token of each executor still running and wait `timeout_abort_grace`. One that honours the token commits its own terminal, normally CANCELED. Abort the rest and await their `JoinHandle`s for up to 1 s: an abort takes effect only when the executor next yields, and until then it can still write. An admitted send that registers its executor after the grace has ended gets the same treatment, so step 6 waits until no admission guard is held.
+4. Commit FAILED ("server shut down") through `commit_framework_terminal` for each aborted executor whose task is neither terminal nor waiting on the client. This includes an executor that did not yield within that second; the store refuses its later writes because the task is terminal. A `spawn_blocking` job that has started runs on regardless.
+5. Wait for the HTTP server to finish writing the answers in flight. It cancels its connections when its own grace ends, so step 1 gives it the shutdown grace plus `timeout_abort_grace` plus 5 s for the aborts, commits and answers.
+6. Stop the background loops, then cancel the server's scope. Not before: a task spawned on a cancelled scope never runs, and the commits above run on this scope.
+
+Admission is a gate for shutdown, not a load limit.
 
 An application that serves `grpc_router` shuts its tonic server down itself, after `shutdown` returns. A push delivery cut off here leaves its pending marker, and the reclaim sweep of the next instance picks it up. Dropping the server without `shutdown` aborts its executors and commits nothing.
 
@@ -143,7 +146,7 @@ turul-rt and turul-http are not on crates.io, and their repositories use SHA-256
 ## Required tests
 
 1. The stream contract, spec compliance, capability and cancellation suites pass on the native and the Tokio backend.
-2. A client that disconnects during a blocking send does not end the task.
+2. A client that disconnects during a blocking send does not end the task, and one that disconnects between the first write and the start of the executor does not leave it WORKING.
 3. Each step of shutdown: an executor that finishes inside the grace keeps its result; one that honours its token ends CANCELED; one that does neither is FAILED, and its blocking sender receives that task; an INPUT_REQUIRED task is untouched; a send during shutdown writes nothing; a subscriber's stream ends without an error.
 4. A push delivery whose host name resolves to another address after validation connects only to the validated one, and two deliveries to one host never share a connection.
 5. A custom route is reached without credentials on a server that requires them, and `build()` refuses a duplicate and an A2A path.
