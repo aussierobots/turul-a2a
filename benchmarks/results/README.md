@@ -92,6 +92,22 @@ The 0.3.0 server (revision f4c31c5) on each backend, measured with the released 
 | stream | 7000 | turul-native-f4c31c5 | 101.5 (101 to 102) | 18,400 (16,175 to 24,279) | 46 (45 to 53) | 1,558 (484 to 2,702) | 160.9 (159.5 to 161.4) | 229.7 (227.9 to 230.5) | 2,848,730 (2,848,552 to 2,849,080) |
 | stream | 7000 | turul-tokio-f4c31c5 | 126 (125 to 127) | 17,976 (17,106 to 23,737) | 43 (42 to 45) | 417 (341 to 1,854) | 136.9 (133.5 to 140.4) | 195.5 (190.7 to 200.5) | 2,846,256 (2,846,068 to 2,846,520) |
 
+# Memory and p99 of fast streams
+
+On 2026-12-30, turul-a2a 320398e with turul-rt 7cf613c, the in-memory store, medians of ten runs (`store-growth.tsv`, and `store-growth.held` for what the store held at the end). Both backends; p99 in microseconds. Run length sets how many tasks the store ends with, so a rate and an amount stored can be told apart.
+
+| Streams a second | Measured seconds | Tasks held | Peak MiB | p99 native | p99 Tokio |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 3500 | 8 | 35,001 | 1,395 | 163 | 162 |
+| 7000 | 3 | 35,001 | 1,395 | 12,524 | 12,156 |
+| 3500 | 18 | 70,001 | 2,781 | 160 | 158 |
+| 7000 | 8 | 70,001 | 2,781 | 18,393 | 17,041 |
+| 3500, bounded | 8 | about 5,500 | 337 | 34,084 | 33,499 |
+
+- **Memory is what the store holds:** about 40 KiB for each stream of sixteen artifacts, on either backend.
+- **The p99 at 7000 a second comes with the rate, not the amount stored:** 3500 a second keeps a p99 of 160 µs while holding 70,000 tasks. At 7000, holding twice as many raises it from about 12 to 18 ms. What stalls at 7000 is not identified.
+- **Expiring old tasks and events costs more than keeping them:** with a two-second retention the peak memory falls to a quarter and the p99 rises to 34 ms. At 7000 a second a bounded server did not keep the rate.
+
 # Tokio baselines
 
 The released axum server (revision 70ee5b7) on Tokio, before the move to turul-rt and turul-http, on 2026-12-29. Every case ran ten times and none was refused. Each cell is the median of the ten runs, with the lowest and highest beside it. The `.tsv` files hold the runs, the `.env` files the machine and revisions. The parent directory's README describes the method.
