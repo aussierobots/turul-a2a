@@ -1,9 +1,12 @@
-//! Loads an `a2a-bench-server` with one shape of traffic and prints one row.
+//! Offers an `a2a-bench-server` one shape of traffic at a fixed rate and prints one row.
 //!
-//! `a2a-load ADDR SHAPE CONNECTIONS OPS SERVER_PID`
+//! `a2a-load ADDR SHAPE RATE SERVER_PID`
 //!
-//! The number of operations is fixed, so two servers given the same arguments do the same work. Each connection sends
-//! its next request when the last is answered. Any reply that fails its check makes the exit status 1.
+//! Requests fall due at even intervals, whether or not earlier ones were answered, and go out on 64 connections. A
+//! latency counts from the moment its request was due, so a server that falls behind cannot hide it. Beside them a probe
+//! reads one task's status 500 times a second on 4 connections. Two seconds of warm-up are followed by eight measured.
+//!
+//! Any reply that fails its check, or a rate that is not reached, makes the exit status 1.
 
 mod check;
 
@@ -21,11 +24,24 @@ use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::Barrier;
+use tokio::sync::Semaphore;
 
 type Outcome<T> = Result<T, String>;
 
-pub const HEADER: &str = "shape\tconnections\tops\terrors\tseconds\tper_s\tp50_us\tp99_us\tserver_cpu_us_per_op\tserver_peak_kib";
+const HEADER: &str = "shape	rate	errors	achieved	p50_us	p99_us	probe_achieved	probe_p50_us	probe_p99_us	server_cpu_percent	server_cpu_us_per_op	server_peak_kib";
+
+const CONNECTIONS: usize = 64;
+const PROBE_CONNECTIONS: usize = 4;
+const PROBE_RATE: u32 = 500;
+const WARM_UP: Duration = Duration::from_secs(2);
+const MEASURED: Duration = Duration::from_secs(8);
+/// An operation that takes longer is an error, so a server that hangs ends the run.
+const LIMIT: Duration = Duration::from_secs(10);
+/// Events of the task that `subscribe` follows. The server waits two seconds and then commits one every 10 ms, so the last
+/// comes after the measured time, in which every subscriber gets a hundred a second.
+const TICKS: usize = 900;
+/// The whole run, set-up included.
+const RUN_LIMIT: Duration = Duration::from_secs(60);
 
 struct Connection {
     sender: SendRequest<Full<Bytes>>,
@@ -44,7 +60,12 @@ impl Connection {
         })
     }
 
-    async fn send(&mut self, method: Method, path: &str, body: Option<Value>) -> Outcome<Response<Incoming>> {
+    async fn send(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Outcome<Response<Incoming>> {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
@@ -76,7 +97,9 @@ impl Connection {
     async fn start(&mut self, nonce: &str, what: &str) -> Outcome<String> {
         let mut request = message(nonce, what);
         request["configuration"] = json!({"returnImmediately": true});
-        let reply = self.json(Method::POST, "/message:send", Some(request)).await?;
+        let reply = self
+            .json(Method::POST, "/message:send", Some(request))
+            .await?;
         reply["task"]["id"]
             .as_str()
             .map(str::to_owned)
@@ -121,7 +144,8 @@ impl Events {
                     .map(str::trim_start)
                     .collect();
                 if !data.is_empty() {
-                    self.ready.push_back(serde_json::from_str(&data).map_err(text)?);
+                    self.ready
+                        .push_back(serde_json::from_str(&data).map_err(text)?);
                 }
             }
         }
@@ -140,6 +164,7 @@ fn message(nonce: &str, what: &str) -> Value {
 enum Shape {
     Card,
     Get,
+    List,
     Send,
     SendJsonRpc,
     Stream,
@@ -152,6 +177,7 @@ impl Shape {
         Some(match name {
             "card" => Self::Card,
             "get" => Self::Get,
+            "list" => Self::List,
             "send" => Self::Send,
             "send-jsonrpc" => Self::SendJsonRpc,
             "stream" => Self::Stream,
@@ -161,9 +187,16 @@ impl Shape {
         })
     }
 
-    /// Does one operation and returns the time of the part that is measured.
-    async fn operate(self, connection: &mut Connection, nonce: &str, shared: &str) -> Outcome<Duration> {
-        let mut began = Instant::now();
+    /// Does one operation that fell due at `due` and returns the time from then. `Cancel` has to start a task first and
+    /// counts from sending the cancel.
+    async fn operate(
+        self,
+        connection: &mut Connection,
+        nonce: &str,
+        shared: &str,
+        due: Instant,
+    ) -> Outcome<Duration> {
+        let mut began = due;
         match self {
             Self::Card => {
                 let card = connection
@@ -178,6 +211,17 @@ impl Shape {
                     .json(Method::GET, &format!("/tasks/{shared}"), None)
                     .await?;
                 check::completed(&task, "shared")?;
+                if task["id"] != shared {
+                    return Err(format!("another task: {task}"));
+                }
+            }
+            Self::List => {
+                let page = connection
+                    .json(Method::GET, "/tasks?pageSize=10", None)
+                    .await?;
+                if page["tasks"][0]["id"] != shared {
+                    return Err(format!("another list: {page}"));
+                }
             }
             Self::Send => {
                 let reply = connection
@@ -187,7 +231,9 @@ impl Shape {
             }
             Self::SendJsonRpc => {
                 let request = json!({"jsonrpc": "2.0", "id": nonce, "method": "SendMessage", "params": message(nonce, "echo")});
-                let reply = connection.json(Method::POST, "/jsonrpc", Some(request)).await?;
+                let reply = connection
+                    .json(Method::POST, "/jsonrpc", Some(request))
+                    .await?;
                 if reply["id"] != nonce {
                     return Err(format!("another request's reply: {reply}"));
                 }
@@ -195,7 +241,11 @@ impl Shape {
             }
             Self::Stream => {
                 let response = connection
-                    .send(Method::POST, "/message:stream", Some(message(nonce, "stream")))
+                    .send(
+                        Method::POST,
+                        "/message:stream",
+                        Some(message(nonce, "stream")),
+                    )
                     .await?;
                 let mut events = Events::new(response);
                 let mut stream = check::Stream::new(nonce);
@@ -239,53 +289,105 @@ fn server_usage(pid: u32) -> Outcome<(u64, u64)> {
     Ok((ticks * 10_000, peak))
 }
 
-struct Measured {
-    seconds: f64,
-    cpu_us: u64,
-    peak_kib: u64,
+/// What a stream of operations came to.
+#[derive(Default)]
+struct Offered {
+    /// Latencies of the operations that fell due in the measured time.
     times: Vec<Duration>,
+    /// Operations that ended in the measured time.
+    ended: usize,
     errors: usize,
 }
 
-/// `connections` clients share `ops` operations, after two unmeasured ones each.
-async fn closed_loop(addr: &str, shape: Shape, connections: usize, ops: usize, pid: u32) -> Outcome<Measured> {
-    let shared: Arc<str> = {
-        let mut connection = Connection::open(addr).await?;
-        let reply = connection
-            .json(Method::POST, "/message:send", Some(message("shared", "echo")))
-            .await?;
-        reply["task"]["id"].as_str().ok_or("no shared task")?.into()
-    };
+impl Offered {
+    fn add(&mut self, other: Self) {
+        self.times.extend(other.times);
+        self.ended += other.ended;
+        self.errors += other.errors;
+    }
+
+    fn per_second(&self) -> f64 {
+        self.ended as f64 / MEASURED.as_secs_f64()
+    }
+
+    /// Whether something was measured, at 99 in a hundred of `rate` or more.
+    fn reached(&self, rate: u32) -> bool {
+        !self.times.is_empty() && self.per_second() >= f64::from(rate) * 0.99
+    }
+}
+
+/// Waits without the runtime's timer, whose steps of a millisecond would be counted as latency.
+fn wait_until(due: Instant) {
+    const SPIN: Duration = Duration::from_micros(200);
+    if let Some(sleep) = due
+        .saturating_duration_since(Instant::now())
+        .checked_sub(SPIN)
+    {
+        std::thread::sleep(sleep);
+    }
+    while Instant::now() < due {
+        std::hint::spin_loop();
+    }
+}
+
+/// Offers `rate` operations a second from `start`, on connections that are already open.
+async fn offer(
+    addr: &str,
+    shape: Shape,
+    rate: u32,
+    mut open: Vec<Connection>,
+    shared: Arc<str>,
+    start: Instant,
+) -> Outcome<Offered> {
+    let ops = usize::try_from(u64::from(rate) * (WARM_UP + MEASURED).as_secs()).map_err(text)?;
+    let due = move |op: usize| start + Duration::from_secs_f64(op as f64 / f64::from(rate));
+    let permits = Arc::new(Semaphore::new(0));
     let next = Arc::new(AtomicUsize::new(0));
-    let warm = Arc::new(Barrier::new(connections + 1));
-    let start = Arc::new(Barrier::new(connections + 1));
-    let clients: Vec<_> = (0..connections)
-        .map(|client| {
+    let pacer = {
+        let (permits, connections) = (Arc::clone(&permits), open.len());
+        std::thread::spawn(move || {
+            for op in 0..ops {
+                wait_until(due(op));
+                permits.add_permits(1);
+            }
+            // One more for each connection, to end it.
+            permits.add_permits(connections);
+        })
+    };
+    let clients: Vec<_> = open
+        .drain(..)
+        .map(|mut connection| {
             let (addr, shared) = (addr.to_owned(), Arc::clone(&shared));
-            let (next, warm, start) = (Arc::clone(&next), Arc::clone(&warm), Arc::clone(&start));
+            let (permits, next) = (Arc::clone(&permits), Arc::clone(&next));
             tokio::spawn(async move {
-                let mut connection = Connection::open(&addr).await;
-                for i in 0..2 {
-                    if let Ok(open) = &mut connection
-                        && let Err(error) = shape.operate(open, &format!("warm-{client}-{i}"), &shared).await
-                    {
-                        connection = Err(error);
-                    }
-                }
-                // Every client arrives at both barriers, or the rest would wait for ever.
-                warm.wait().await;
-                start.wait().await;
-                let mut connection = connection?;
-                let (mut times, mut errors) = (Vec::new(), Vec::new());
+                let measured = start + WARM_UP..start + WARM_UP + MEASURED;
+                let mut mine = Offered::default();
                 loop {
+                    permits.acquire().await.map_err(text)?.forget();
                     let op = next.fetch_add(1, Ordering::Relaxed);
                     if op >= ops {
-                        return Ok::<_, String>((times, errors));
+                        return Ok::<_, String>(mine);
                     }
-                    match shape.operate(&mut connection, &format!("op-{op}"), &shared).await {
-                        Ok(time) => times.push(time),
+                    let due = due(op);
+                    let nonce = format!("op-{op}");
+                    let outcome = tokio::time::timeout(
+                        LIMIT,
+                        shape.operate(&mut connection, &nonce, &shared, due),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(format!("{nonce}: no answer in {LIMIT:?}")));
+                    match outcome {
+                        Ok(time) => {
+                            mine.ended += usize::from(measured.contains(&Instant::now()));
+                            if measured.contains(&due) {
+                                mine.times.push(time);
+                            }
+                        }
                         Err(error) => {
-                            errors.push(error);
+                            if mine.errors == 0 {
+                                eprintln!("{error}");
+                            }
+                            mine.errors += 1;
                             connection = Connection::open(&addr).await?;
                         }
                     }
@@ -293,98 +395,101 @@ async fn closed_loop(addr: &str, shape: Shape, connections: usize, ops: usize, p
             })
         })
         .collect();
-    warm.wait().await;
-    let (cpu_before, _) = server_usage(pid)?;
-    let began = Instant::now();
-    start.wait().await;
-    let (mut times, mut errors) = (Vec::with_capacity(ops), 0);
+    let mut all = Offered::default();
     for client in clients {
-        let (mine, failed) = client.await.map_err(text)??;
-        times.extend(mine);
-        if let Some(error) = failed.first() {
-            eprintln!("{error}");
-        }
-        errors += failed.len();
+        all.add(client.await.map_err(text)??);
     }
-    let seconds = began.elapsed().as_secs_f64();
-    let (cpu_after, peak_kib) = server_usage(pid)?;
-    Ok(Measured {
-        seconds,
-        cpu_us: cpu_after - cpu_before,
-        peak_kib,
-        times,
-        errors,
-    })
+    pacer.join().map_err(|_| "the pacer panicked")?;
+    Ok(all)
+}
+
+async fn open(addr: &str, connections: usize) -> Outcome<Vec<Connection>> {
+    let mut open = Vec::with_capacity(connections);
+    for _ in 0..connections {
+        open.push(Connection::open(addr).await?);
+    }
+    Ok(open)
+}
+
+/// Processor time the server uses in the measured time, and its peak memory at the end of it.
+async fn watch(pid: u32, start: Instant) -> Outcome<(u64, u64)> {
+    tokio::time::sleep_until((start + WARM_UP).into()).await;
+    let (before, _) = server_usage(pid)?;
+    tokio::time::sleep_until((start + WARM_UP + MEASURED).into()).await;
+    let (after, peak_kib) = server_usage(pid)?;
+    Ok((after - before, peak_kib))
 }
 
 fn wall_us() -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970");
     u64::try_from(now.as_micros()).expect("fits")
 }
 
-/// `connections` subscribers of one task, which commits `ticks` events 10 ms apart. The time is from just before the
-/// server commits an event until a subscriber has read it; both read this machine's clock.
-async fn subscribe(addr: &str, connections: usize, ticks: usize, pid: u32) -> Outcome<Measured> {
-    let id = Connection::open(addr).await?.start(&ticks.to_string(), "tick").await?;
-    let subscribed = Arc::new(Barrier::new(connections + 1));
-    let clients: Vec<_> = (0..connections)
+/// `CONNECTIONS` subscribers of one task, which commits `TICKS` events. The time is from just before the server commits an
+/// event until a subscriber has read it; both read this machine's clock.
+async fn subscribe(addr: &str, start: Instant) -> Outcome<Offered> {
+    let id = Connection::open(addr)
+        .await?
+        .start(&TICKS.to_string(), "tick")
+        .await?;
+    let clients: Vec<_> = (0..CONNECTIONS)
         .map(|_| {
             let (addr, path) = (addr.to_owned(), format!("/tasks/{id}:subscribe"));
-            let subscribed = Arc::clone(&subscribed);
             tokio::spawn(async move {
-                let opened = async {
-                    let mut connection = Connection::open(&addr).await?;
-                    let mut events = Events::new(connection.send(Method::GET, &path, None).await?);
-                    let first = events.next().await?.ok_or("no first event")?;
-                    if first["task"]["artifacts"].as_array().is_some_and(|a| !a.is_empty()) {
-                        return Err("subscribed after the first tick".to_owned());
-                    }
-                    Ok((connection, events))
+                let measured = start + WARM_UP..start + WARM_UP + MEASURED;
+                let mut connection = Connection::open(&addr).await?;
+                let mut events = Events::new(connection.send(Method::GET, &path, None).await?);
+                let first = events.next().await?.ok_or("no first event")?;
+                if first["task"]["artifacts"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    return Err("subscribed after the first tick".to_owned());
                 }
-                .await;
-                subscribed.wait().await;
-                let (_connection, mut events) = opened?;
-                let mut times = Vec::with_capacity(ticks);
+                let (mut mine, mut seen, mut completed) = (Offered::default(), 0, false);
                 while let Some(event) = events.next().await? {
-                    let Some(stamp) = event["artifactUpdate"]["artifact"]["parts"][0]["text"].as_str() else {
+                    if event["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED" {
+                        completed = true;
+                    }
+                    let Some(stamp) =
+                        event["artifactUpdate"]["artifact"]["parts"][0]["text"].as_str()
+                    else {
                         continue;
                     };
                     let (tick, sent) = stamp.split_once(':').ok_or("a tick without a stamp")?;
-                    if tick != times.len().to_string() {
-                        return Err(format!("wanted tick {}, found {tick}", times.len()));
+                    if tick != seen.to_string() {
+                        return Err(format!("wanted tick {seen}, found {tick}"));
                     }
+                    seen += 1;
                     let sent: u64 = sent.parse().map_err(text)?;
-                    times.push(Duration::from_micros(wall_us().saturating_sub(sent)));
+                    let taken = wall_us()
+                        .checked_sub(sent)
+                        .ok_or("the clock was set back")?;
+                    if measured.contains(&Instant::now()) {
+                        mine.ended += 1;
+                        mine.times.push(Duration::from_micros(taken));
+                    }
                 }
-                if times.len() != ticks {
-                    return Err(format!("{} ticks of {ticks}", times.len()));
+                if seen != TICKS || !completed {
+                    return Err(format!("{seen} ticks of {TICKS}, completed: {completed}"));
                 }
-                Ok(times)
+                Ok(mine)
             })
         })
         .collect();
-    subscribed.wait().await;
-    let (cpu_before, _) = server_usage(pid)?;
-    let began = Instant::now();
-    let (mut times, mut errors) = (Vec::new(), 0);
+    let mut all = Offered::default();
     for client in clients {
         match client.await.map_err(text)? {
-            Ok(mine) => times.extend(mine),
+            Ok(mine) => all.add(mine),
             Err(error) => {
                 eprintln!("{error}");
-                errors += ticks;
+                all.errors += 1;
             }
         }
     }
-    let seconds = began.elapsed().as_secs_f64();
-    let (cpu_after, peak_kib) = server_usage(pid)?;
-    Ok(Measured {
-        seconds,
-        cpu_us: cpu_after - cpu_before,
-        peak_kib,
-        times,
-        errors,
-    })
+    Ok(all)
 }
 
 fn quantile(sorted: &[Duration], q: f64) -> u128 {
@@ -392,7 +497,67 @@ fn quantile(sorted: &[Duration], q: f64) -> u128 {
     sorted.get(at).map_or(0, Duration::as_micros)
 }
 
-#[tokio::main]
+/// Runs the shape and the probe side by side and prints the row. Returns whether it can count as a measurement.
+async fn run(addr: &str, name: &str, shape: Shape, rate: u32, pid: u32) -> Outcome<bool> {
+    let shared: Arc<str> = {
+        let reply = Connection::open(addr)
+            .await?
+            .json(
+                Method::POST,
+                "/message:send",
+                Some(message("shared", "echo")),
+            )
+            .await?;
+        reply["task"]["id"].as_str().ok_or("no shared task")?.into()
+    };
+    let connections = if shape == Shape::Subscribe {
+        Vec::new()
+    } else {
+        open(addr, CONNECTIONS).await?
+    };
+    let probes = open(addr, PROBE_CONNECTIONS).await?;
+    let start = Instant::now() + Duration::from_millis(50);
+    let load = async {
+        if shape == Shape::Subscribe {
+            subscribe(addr, start).await
+        } else {
+            offer(addr, shape, rate, connections, Arc::clone(&shared), start).await
+        }
+    };
+    let probe = offer(
+        addr,
+        Shape::Get,
+        PROBE_RATE,
+        probes,
+        Arc::clone(&shared),
+        start,
+    );
+    let (load, probe, usage) = tokio::join!(load, probe, watch(pid, start));
+    let (mut load, mut probe, (cpu_us, peak_kib)) = (load?, probe?, usage?);
+    load.times.sort_unstable();
+    probe.times.sort_unstable();
+    let errors = load.errors + probe.errors;
+    println!(
+        "{name}\t{rate}\t{errors}\t{:.0}\t{}\t{}\t{:.0}\t{}\t{}\t{:.1}\t{:.2}\t{peak_kib}",
+        load.per_second(),
+        quantile(&load.times, 0.5),
+        quantile(&load.times, 0.99),
+        probe.per_second(),
+        quantile(&probe.times, 0.5),
+        quantile(&probe.times, 0.99),
+        // Of one processor, so a server held to four reaches 400.
+        cpu_us as f64 / MEASURED.as_micros() as f64 * 100.0,
+        cpu_us as f64 / load.ended.max(1) as f64,
+    );
+    let accepted = errors == 0 && load.reached(rate) && probe.reached(PROBE_RATE);
+    if !accepted {
+        eprintln!("{name}: refused: {errors} errors, or a rate that was not reached");
+    }
+    Ok(accepted)
+}
+
+// Fewer workers than the processors it is given: the pacers spin on two of them at high rates.
+#[tokio::main(worker_threads = 8)]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "header") {
@@ -400,48 +565,58 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let parsed = (|| {
-        let [addr, shape, connections, ops, pid] = args.as_slice() else {
+        let [addr, shape, rate, pid] = args.as_slice() else {
             return None;
         };
+        let rate = rate.parse::<u32>().ok().filter(|rate| *rate > 0)?;
         Some((
-            addr.clone(),
-            (shape.clone(), Shape::parse(shape)?),
-            connections.parse::<usize>().ok()?,
-            ops.parse::<usize>().ok()?,
+            addr,
+            shape,
+            Shape::parse(shape)?,
+            rate,
             pid.parse::<u32>().ok()?,
         ))
     })();
-    let Some((addr, (name, shape), connections, ops, pid)) = parsed else {
-        eprintln!("a2a-load ADDR card|get|send|send-jsonrpc|stream|cancel|subscribe CONNECTIONS OPS SERVER_PID");
+    let Some((addr, name, shape, rate, pid)) = parsed else {
+        eprintln!(
+            "a2a-load ADDR card|get|list|send|send-jsonrpc|stream|cancel|subscribe RATE SERVER_PID"
+        );
         return ExitCode::from(2);
     };
-    let measured = if shape == Shape::Subscribe {
-        subscribe(&addr, connections, ops, pid).await
-    } else {
-        closed_loop(&addr, shape, connections, ops, pid).await
-    };
-    let mut m = match measured {
-        Ok(measured) => measured,
+    let row = tokio::time::timeout(RUN_LIMIT, run(addr, name, shape, rate, pid));
+    match row
+        .await
+        .unwrap_or_else(|_| Err(format!("not done in {RUN_LIMIT:?}")))
+    {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("{name}: {error}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
-    m.times.sort_unstable();
-    let done = m.times.len();
-    println!(
-        "{name}\t{connections}\t{done}\t{}\t{:.3}\t{:.0}\t{}\t{}\t{:.2}\t{}",
-        m.errors,
-        m.seconds,
-        done as f64 / m.seconds,
-        quantile(&m.times, 0.5),
-        quantile(&m.times, 0.99),
-        m.cpu_us as f64 / done.max(1) as f64,
-        m.peak_kib,
-    );
-    if m.errors == 0 && done > 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended(ended: usize) -> Offered {
+        Offered {
+            times: vec![Duration::from_micros(1)],
+            ended,
+            errors: 0,
+        }
+    }
+
+    #[test]
+    fn a_rate_is_reached_at_99_in_a_hundred() {
+        assert!(ended(7920).reached(1000));
+        assert!(!ended(7919).reached(1000));
+    }
+
+    #[test]
+    fn a_run_without_a_measurement_is_refused() {
+        assert!(!Offered::default().reached(0));
     }
 }

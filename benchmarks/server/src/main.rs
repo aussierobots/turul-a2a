@@ -3,7 +3,7 @@
 //! - `echo TEXT` completes at once with TEXT as its artifact.
 //! - `stream TEXT` emits sixteen artifacts, `TEXT-0` to `TEXT-15`, and completes.
 //! - `wait` waits to be cancelled.
-//! - `tick N` waits two seconds, emits N artifacts 10 ms apart, each with its number and the time, and completes.
+//! - `tick N` waits two seconds, emits an artifact every 10 ms, N in all, each with its number and the time, and completes.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -48,12 +48,14 @@ impl AgentExecutor for Bench {
                 return Ok(());
             }
             "tick" => {
-                let ticks = rest.parse::<usize>().map_err(|e| A2aError::InvalidRequest {
-                    message: e.to_string(),
-                })?;
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                let ticks = rest
+                    .parse::<usize>()
+                    .map_err(|e| A2aError::InvalidRequest {
+                        message: e.to_string(),
+                    })?;
+                let first = tokio::time::Instant::now() + Duration::from_secs(2);
                 for i in 0..ticks {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::sleep_until(first + Duration::from_millis(10) * i as u32).await;
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map_err(|e| A2aError::Internal(e.to_string()))?;

@@ -34,7 +34,10 @@ members = [
   "examples/interop-clients/agent-role-critic/rust",
   "examples/interop-clients/post-task-hook/rust",
   "examples/interop-clients/remote-delegate/rust",
+  "benchmarks/server",
 ]
+# Its own workspace, so that no change to this one changes the client that measures it.
+exclude = ["benchmarks/load"]
 
 [workspace.package]
 version = "0.3.0"
