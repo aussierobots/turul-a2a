@@ -14,6 +14,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking, executors:** `ExecutionContext::cancellation` is `turul_rt_core::CancellationToken` in place of `tokio_util`'s. `is_cancelled` and `cancelled` work as before.
 - **Breaking, client:** `turul-a2a-client` no longer uses `reqwest`. `A2aClient::new` and `A2aClient::discover` take the HTTP transport as a second argument, an `Arc<dyn HttpClient>` from `turul-http`, and run on a `turul-rt` runtime (native, Tokio or WebAssembly). The crate README shows the setup for HTTP, HTTPS and the browser. See ADR-034.
 - **Breaking, client:** a call now times out after 60 seconds (a streaming call until its response head), and a reply or a single stream event may be at most 64 MiB. Change them with `with_timeout` and `with_max_response_bytes`. Redirects are not followed (except on WebAssembly, where `fetch` follows them), proxy environment variables are not read, credentials in the base URL are refused, and a stream event cut off by the end of the stream is dropped.
 - **Client limitation:** no TCP keepalive is set, so a stream on a connection that dies silently waits until you stop it.

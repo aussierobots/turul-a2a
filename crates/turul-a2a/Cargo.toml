@@ -38,6 +38,7 @@ grpc-reflection = ["grpc", "dep:tonic-reflection"]
 grpc-health = ["grpc", "dep:tonic-health"]
 
 [dependencies]
+turul-rt-core = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 turul-rpc = { workspace = true }

@@ -1507,7 +1507,7 @@ pub async fn core_send_message(
 #[allow(clippy::too_many_arguments)] // router glue: all args are request-derived
 async fn await_yielded_with_two_deadlines(
     mut yielded_rx: tokio::sync::oneshot::Receiver<Task>,
-    cancellation: tokio_util::sync::CancellationToken,
+    cancellation: turul_rt_core::CancellationToken,
     handle: Arc<crate::server::in_flight::InFlightHandle>,
     state: &AppState,
     tenant: &str,

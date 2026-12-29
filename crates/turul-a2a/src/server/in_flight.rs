@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinHandle};
-use tokio_util::sync::CancellationToken;
+use turul_rt_core::CancellationToken;
 
 use turul_a2a_types::Task;
 
@@ -632,7 +632,7 @@ pub async fn run_cross_instance_cancel_poller(
     supervisor: std::sync::Arc<dyn crate::storage::A2aCancellationSupervisor>,
     interval: std::time::Duration,
     abort_grace: std::time::Duration,
-    shutdown: tokio_util::sync::CancellationToken,
+    shutdown: turul_rt_core::CancellationToken,
 ) {
     loop {
         tokio::select! {

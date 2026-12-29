@@ -659,7 +659,7 @@ mod tests {
         let (yielded_tx, yielded_rx) = tokio::sync::oneshot::channel::<Task>();
         let noop_join = tokio::spawn(async {});
         let handle = Arc::new(InFlightHandle::new(
-            tokio_util::sync::CancellationToken::new(),
+            turul_rt_core::CancellationToken::new(),
             yielded_tx,
             noop_join,
         ));
@@ -925,7 +925,7 @@ mod tests {
         let (yielded_tx2, _yielded_rx2) = tokio::sync::oneshot::channel::<Task>();
         let noop_join2 = tokio::spawn(async {});
         let handle2 = Arc::new(InFlightHandle::new(
-            tokio_util::sync::CancellationToken::new(),
+            turul_rt_core::CancellationToken::new(),
             yielded_tx2,
             noop_join2,
         ));

@@ -1160,7 +1160,7 @@ impl A2aServer {
         // the poller when the server exits; axum::serve runs to
         // completion, so the token is tripped only if it returns
         // (server shutdown is driven by process exit).
-        let shutdown = tokio_util::sync::CancellationToken::new();
+        let shutdown = turul_rt_core::CancellationToken::new();
         let poller_shutdown = shutdown.clone();
         let poller_handle =
             tokio::spawn(crate::server::in_flight::run_cross_instance_cancel_poller(

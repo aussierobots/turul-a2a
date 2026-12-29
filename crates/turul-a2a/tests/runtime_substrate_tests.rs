@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use secrecy::{ExposeSecret, SecretBox};
 use tokio::sync::Notify; // used by normal-exit test
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
+use turul_rt_core::CancellationToken;
 use tracing::Level;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;

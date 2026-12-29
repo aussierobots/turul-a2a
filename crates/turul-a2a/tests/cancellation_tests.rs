@@ -27,7 +27,7 @@ use axum::body::Body;
 use http::Request;
 use http_body_util::BodyExt;
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
+use turul_rt_core::CancellationToken;
 use tower::ServiceExt;
 
 use turul_a2a::error::A2aError;

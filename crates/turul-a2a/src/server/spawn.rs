@@ -45,7 +45,7 @@
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
+use turul_rt_core::CancellationToken;
 use turul_a2a_types::{Artifact, Message, Task, TaskState};
 
 use crate::error::A2aError;

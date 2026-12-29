@@ -26,6 +26,7 @@ dynamodb = ["turul-a2a/dynamodb"]
 sqs = ["dep:aws-sdk-sqs"]
 
 [dependencies]
+turul-rt-core = { workspace = true }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
