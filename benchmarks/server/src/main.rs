@@ -6,6 +6,7 @@
 //! - `tick N` waits two seconds, emits an artifact every 10 ms, N in all, each with its number and the time, and completes.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use turul_rt::RuntimeHandle;
 use turul_rt::net::Net;
 
 use async_trait::async_trait;
@@ -54,9 +55,12 @@ impl AgentExecutor for Bench {
                     .map_err(|e| A2aError::InvalidRequest {
                         message: e.to_string(),
                     })?;
-                let first = tokio::time::Instant::now() + Duration::from_secs(2);
+                let runtime = RuntimeHandle::current();
+                let first = runtime.now() + Duration::from_secs(2);
                 for i in 0..ticks {
-                    tokio::time::sleep_until(first + Duration::from_millis(10) * i as u32).await;
+                    runtime
+                        .sleep_until(first + Duration::from_millis(10) * i as u32)
+                        .await;
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map_err(|e| A2aError::Internal(e.to_string()))?;
@@ -87,7 +91,8 @@ impl AgentExecutor for Bench {
     }
 }
 
-#[turul_rt::main(backend = "tokio")]
+#[cfg_attr(feature = "native", turul_rt::main)]
+#[cfg_attr(not(feature = "native"), turul_rt::main(backend = "tokio"))]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = Net::current()?.bind(([127, 0, 0, 1], 0).into()).await?;
     let mut server = A2aServer::builder()

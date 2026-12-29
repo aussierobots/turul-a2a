@@ -8,9 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# The native backend in place of Tokio.
+native = ["turul-rt/native"]
+
 [dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true }
 turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true }
 turul-a2a-proto = { workspace = true }
