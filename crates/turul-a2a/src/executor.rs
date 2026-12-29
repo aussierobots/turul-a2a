@@ -1,8 +1,8 @@
 //! AgentExecutor trait — the user-facing contract for agent behavior.
 
 use async_trait::async_trait;
-use turul_rt_core::CancellationToken;
 use turul_a2a_types::{Message, Task};
+use turul_rt_core::CancellationToken;
 
 use crate::error::A2aError;
 use crate::event_sink::EventSink;

@@ -69,6 +69,7 @@ fn state_on(storage: InMemoryA2aStorage, executor: Arc<dyn AgentExecutor>) -> Ap
         cancellation_supervisor: storage,
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }

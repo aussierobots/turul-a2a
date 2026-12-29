@@ -985,14 +985,10 @@ async fn peer_never_reaps_a_live_executor_and_fails_a_dead_instances_task() {
     // Server A runs on its own runtime so that dropping the runtime kills
     // its executor, renewal loop and registry together, as a process
     // exit would.
-    let rt_a = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt_a = turul_rt_tokio::Runtime::multi_thread(2).unwrap();
     let (executor, started) = Forever::new();
     let storage_a = storage.clone();
-    rt_a.spawn(async move {
+    rt_a.handle().spawn(async move {
         let router = A2aServer::builder()
             .executor(executor)
             .storage(storage_a)
@@ -1045,7 +1041,7 @@ async fn peer_never_reaps_a_live_executor_and_fails_a_dead_instances_task() {
     }
 
     // A dies: its runtime, executor and renewals are gone.
-    rt_a.shutdown_background();
+    rt_a.shutdown_timeout(Duration::ZERO);
     let died = tokio::time::Instant::now();
     let failed = loop {
         let task = get().await;
@@ -1081,21 +1077,12 @@ fn builder() -> turul_a2a::server::A2aServerBuilder {
 }
 
 #[test]
-fn build_without_a_runtime_rejects_liveness_options() {
-    for configured in [
-        builder().executor_lease(Duration::from_secs(1)),
-        builder().executor_stall_timeout(Duration::from_secs(1)),
-        builder().idle_task_timeout(Duration::from_secs(1)),
-    ] {
-        let err = configured.build().err().expect("no runtime: build fails");
-        assert!(
-            err.to_string().contains("tokio runtime"),
-            "unexpected error: {err}"
-        );
-    }
-    builder()
-        .build()
-        .expect("a server without liveness options needs no runtime");
+fn build_outside_a_runtime_is_rejected() {
+    let err = builder().build().err().expect("no runtime: build fails");
+    assert!(
+        err.to_string().contains("turul-rt runtime"),
+        "unexpected error: {err}"
+    );
 }
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -1118,6 +1105,21 @@ async fn build_rejects_zero_liveness_durations() {
         .err()
         .expect("zero idle timeout rejected");
     assert!(err.to_string().contains("idle_task_timeout"), "{err}");
+    let err = builder()
+        .push_reclaim_sweep_interval(Duration::ZERO)
+        .build()
+        .err()
+        .expect("zero sweep interval rejected");
+    assert!(
+        err.to_string().contains("push_reclaim_sweep_interval"),
+        "{err}"
+    );
+    let err = builder()
+        .maintenance(Duration::ZERO)
+        .build()
+        .err()
+        .expect("zero maintenance interval rejected");
+    assert!(err.to_string().contains("maintenance"), "{err}");
 
     builder()
         .executor_lease(Duration::from_secs(1))
@@ -1413,4 +1415,39 @@ async fn cancelled_executor_is_not_failed_by_the_watchdog() {
         vec![TaskState::Canceled],
         "the watchdog wrote no second terminal"
     );
+}
+
+/// The router handed out by `server` is all that is left of it, and the sweep started at build
+/// still cancels an idle task.
+async fn assert_sweeps_after_the_server_is_gone<R>(
+    serve: impl FnOnce(turul_a2a::server::A2aServer) -> R,
+) {
+    const IDLE: Duration = Duration::from_millis(200);
+    let storage = InMemoryA2aStorage::new();
+    let (executor, _started) = Forever::new();
+    let server = A2aServer::builder()
+        .executor(executor)
+        .storage(storage.clone())
+        .idle_task_timeout(IDLE)
+        .build()
+        .unwrap();
+    let _serving = serve(server);
+    seed(&storage, "t-input", TaskState::InputRequired).await;
+    wait_for_state(
+        &storage,
+        "t-input",
+        TaskState::Canceled,
+        Duration::from_secs(5),
+    )
+    .await;
+}
+
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn every_serving_path_runs_the_background_loops() {
+    assert_sweeps_after_the_server_is_gone(|server| server.into_router()).await;
+    #[cfg(feature = "grpc")]
+    {
+        assert_sweeps_after_the_server_is_gone(|server| server.into_routers()).await;
+        assert_sweeps_after_the_server_is_gone(|server| server.into_tonic_router()).await;
+    }
 }

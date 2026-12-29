@@ -3,6 +3,8 @@
 //! Tests cover exact response envelopes, ErrorInfo on error paths,
 //! owner/tenant scoping, historyLength, pagination, and push config CRUD.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -101,6 +103,7 @@ fn test_state() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }

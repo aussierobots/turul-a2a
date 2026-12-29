@@ -2,6 +2,8 @@
 //!
 //! Proves auth middleware runs at transport level before handlers / JSON-RPC dispatch.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -151,6 +153,7 @@ fn state_no_auth() -> AppState {
         atomic_store: Arc::new(s),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -170,6 +173,7 @@ fn state_with_auth() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }

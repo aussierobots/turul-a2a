@@ -10,8 +10,8 @@
 //!
 //! - [`InFlightRegistry`] — `RwLock<HashMap>` keyed by `(tenant, task_id)`.
 //! - [`InFlightHandle`] — per-task state: cancellation token, single-fire
-//!   `yielded` oneshot for blocking-send return, and the executor's
-//!   [`tokio::task::JoinHandle`].
+//!   `yielded` oneshot for blocking-send return, and the scope the
+//!   executor runs in.
 //! - [`SupervisorSentinel`] — drop-guard that cleans up the registry entry
 //!   and aborts the spawned task on **all** exit paths, including panic
 //!   unwind. Emits a structured tracing event at
@@ -47,11 +47,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use tokio::sync::oneshot;
-use tokio::task::{AbortHandle, JoinHandle};
 use turul_rt_core::CancellationToken;
+use turul_rt_core::{Instant, JoinHandle, TaskScope};
 
 use turul_a2a_types::Task;
 
+use crate::server::Service;
 use crate::server::obs::TARGET_SUPERVISOR_PANIC;
 
 /// Identifier for an in-flight task in the registry.
@@ -87,25 +88,11 @@ pub struct InFlightHandle {
     /// The AcqRel CAS ensures concurrent triggers see exactly one winner.
     yielded_fired: AtomicBool,
 
-    /// Executor's tokio task handle. Held in an `Option` so the
-    /// supervisor task can `take()` it out and `.await` ownership.
-    ///
-    /// Abort capability is carried on [`Self::abort_handle`]
-    /// separately — after the supervisor takes the `JoinHandle`, this
-    /// field is `None` but abort is still reachable from any caller
-    /// that holds the registry handle.
-    spawned: Mutex<Option<JoinHandle<()>>>,
+    /// The executor's own scope; cancelling it aborts the executor.
+    scope: TaskScope,
 
-    /// Cloneable abort capability for the spawned executor task.
-    ///
-    /// Decoupled from [`Self::spawned`] so the blocking-send hard
-    /// timeout and the `SupervisorSentinel` drop path can abort the
-    /// executor without owning the `JoinHandle` — the supervisor
-    /// typically already took it to await ownership. Kept in a
-    /// `Mutex` so it can be replaced when
-    /// [`InFlightHandle::set_spawned`] installs a real handle over an
-    /// initial placeholder.
-    abort_handle: Mutex<AbortHandle>,
+    /// The server's runtime and scope, for timers that outlive the executor.
+    service: Service,
 
     /// Set by the first [`Self::cancel_then_abort_after`] call so
     /// repeated cancel requests arm at most one deferred abort.
@@ -124,7 +111,7 @@ pub struct InFlightHandle {
 
     /// When the executor last made progress: handle creation, every
     /// event its sink commits, and [`crate::event_sink::EventSink::heartbeat`].
-    last_progress: Mutex<tokio::time::Instant>,
+    last_progress: Mutex<Instant>,
 
     /// `(owner, context_id)` of the task, recorded when the executor is
     /// spawned. The stall watchdog needs them to commit a terminal on
@@ -137,21 +124,28 @@ impl InFlightHandle {
     pub fn new(
         cancellation: CancellationToken,
         yielded_tx: oneshot::Sender<Task>,
-        spawned: JoinHandle<()>,
+        service: Service,
     ) -> Self {
-        let abort_handle = spawned.abort_handle();
         Self {
             cancellation,
             yielded_tx: Mutex::new(Some(yielded_tx)),
             yielded_fired: AtomicBool::new(false),
-            spawned: Mutex::new(Some(spawned)),
-            abort_handle: Mutex::new(abort_handle),
+            scope: service.child_scope(),
             abort_armed: AtomicBool::new(false),
             terminal_committed: AtomicBool::new(false),
             client_held: AtomicBool::new(false),
-            last_progress: Mutex::new(tokio::time::Instant::now()),
+            last_progress: Mutex::new(service.now()),
             identity: OnceLock::new(),
+            service,
         }
+    }
+
+    /// Spawn the executor, so that [`Self::abort`] reaches it.
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.scope.spawn(future)
     }
 
     /// Record that the executor made progress now.
@@ -159,15 +153,16 @@ impl InFlightHandle {
         *self
             .last_progress
             .lock()
-            .expect("last_progress Mutex poisoned") = tokio::time::Instant::now();
+            .expect("last_progress Mutex poisoned") = self.service.now();
     }
 
     /// Time since the executor last made progress.
     pub(crate) fn since_progress(&self) -> std::time::Duration {
-        self.last_progress
+        let last = *self
+            .last_progress
             .lock()
-            .expect("last_progress Mutex poisoned")
-            .elapsed()
+            .expect("last_progress Mutex poisoned");
+        self.service.now().saturating_duration_since(last)
     }
 
     /// Record the task's owner and context id. The first call wins.
@@ -195,8 +190,9 @@ impl InFlightHandle {
             return;
         }
         let handle = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::time::sleep(grace).await;
+        // On the server's scope: aborting the executor must not take the timer with it.
+        self.service.spawn(async move {
+            handle.service.sleep(grace).await;
             if !handle.terminal_committed() {
                 handle.abort();
             }
@@ -209,17 +205,11 @@ impl InFlightHandle {
     /// already been aborted, or is still running. Used by the
     /// blocking-send hard-timeout path to stop an executor that is
     /// ignoring cancellation. Returns immediately — the actual task
-    /// teardown (future drop, resource release) happens on the tokio
-    /// runtime at the next yield point in the executor body. Callers
-    /// that need to observe the teardown should await the
-    /// `JoinHandle` separately (typically done by the supervisor
-    /// task).
+    /// teardown (future drop, resource release) happens at the next
+    /// yield point in the executor body. Callers that need to observe
+    /// the teardown await the `JoinHandle` from [`Self::spawn`].
     pub fn abort(&self) {
-        let guard = self
-            .abort_handle
-            .lock()
-            .expect("abort_handle Mutex poisoned");
-        guard.abort();
+        self.scope.cancel();
     }
 
     /// Fire the `yielded` signal with the given task snapshot.
@@ -283,36 +273,6 @@ impl InFlightHandle {
     /// continuing to wait and force-committing a framework terminal.
     pub fn yielded_fired(&self) -> bool {
         self.yielded_fired.load(Ordering::Acquire)
-    }
-
-    /// Install the spawned JoinHandle after-the-fact.
-    ///
-    /// The send-path spawns the executor *after* the handle is built
-    /// (because the executor body needs a [`crate::event_sink::EventSink`]
-    /// that holds `Arc<InFlightHandle>`, so the handle has to exist
-    /// first). Initial construction uses a placeholder noop
-    /// JoinHandle; this setter swaps in the real one once
-    /// `tokio::spawn(executor_body)` returns. Updates both the
-    /// `JoinHandle` slot and the cloneable abort handle atomically so
-    /// a subsequent [`Self::abort`] targets the real task, not the
-    /// placeholder.
-    pub fn set_spawned(&self, spawned: JoinHandle<()>) {
-        let new_abort = spawned.abort_handle();
-        *self.spawned.lock().expect("spawned Mutex poisoned") = Some(spawned);
-        *self
-            .abort_handle
-            .lock()
-            .expect("abort_handle Mutex poisoned") = new_abort;
-    }
-
-    /// Take the spawned JoinHandle out of the handle.
-    ///
-    /// Used by the supervisor task body to `.await` the handle explicitly.
-    /// Returns `None` if already taken. The sentinel's Drop path tolerates
-    /// `None` — if the supervisor took the handle and awaited it, the
-    /// sentinel has nothing to abort.
-    pub fn take_spawned(&self) -> Option<JoinHandle<()>> {
-        self.spawned.lock().expect("spawned Mutex poisoned").take()
     }
 }
 
@@ -630,13 +590,14 @@ impl Drop for SupervisorSentinel {
 pub async fn run_cross_instance_cancel_poller(
     registry: std::sync::Arc<InFlightRegistry>,
     supervisor: std::sync::Arc<dyn crate::storage::A2aCancellationSupervisor>,
+    service: Service,
     interval: std::time::Duration,
     abort_grace: std::time::Duration,
     shutdown: turul_rt_core::CancellationToken,
 ) {
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(interval) => {}
+            _ = service.sleep(interval) => {}
             _ = shutdown.cancelled() => {
                 tracing::debug!(
                     target: "turul_a2a::cross_instance_cancel_poll",

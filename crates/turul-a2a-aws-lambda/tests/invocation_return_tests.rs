@@ -294,6 +294,12 @@ async fn request_starts_no_push_fan_out_and_the_stream_worker_delivers_its_marke
         Arc::new(worker),
         Arc::new(storage.clone()),
         Arc::new(storage.clone()),
+        {
+            let (scope, service) =
+                turul_a2a::server::Service::on(turul_rt_core::RuntimeHandle::current());
+            std::mem::forget(scope);
+            service
+        },
     ));
     let image: serde_dynamo::Item = serde_dynamo::to_item(json!({
         "tenant": "",

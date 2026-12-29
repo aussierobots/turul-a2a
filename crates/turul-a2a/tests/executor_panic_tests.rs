@@ -2,6 +2,8 @@
 //! in a non-terminal state, without ever overriding a terminal the
 //! executor already committed.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +85,7 @@ fn state_for(mode: Mode) -> (AppState, InMemoryA2aStorage) {
         cancellation_supervisor: Arc::new(storage.clone()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
     (state, storage)

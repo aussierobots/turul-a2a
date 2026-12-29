@@ -20,6 +20,8 @@
 //! wrong against the A2A v1.0 normative contract (proto + spec) — not merely
 //! inconvenient for any specific dispatcher implementation.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -92,6 +94,7 @@ fn test_state() -> AppState {
         cancellation_supervisor: Arc::new(InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }

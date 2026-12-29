@@ -92,6 +92,7 @@ fn state_with_executor(executor: Arc<dyn AgentExecutor>) -> (AppState, Arc<InMem
         cancellation_supervisor: s.clone(),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: service(),
         durable_executor_queue: None,
     };
     (state, s)
@@ -808,4 +809,11 @@ async fn sqs_job_delivers_request_inputs_to_executor() {
             vec!["https://example.test/ext/a".to_string()],
         )]
     );
+}
+
+/// A service whose scope stays open for the life of the test process.
+fn service() -> turul_a2a::server::Service {
+    let (scope, service) = turul_a2a::server::Service::on(turul_rt_core::RuntimeHandle::current());
+    std::mem::forget(scope);
+    service
 }

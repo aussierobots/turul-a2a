@@ -23,6 +23,7 @@ use turul_a2a_types::{Task, TaskState};
 
 use super::{StreamEvent, TaskEvents};
 use crate::error::A2aError;
+use crate::server::Service;
 use crate::storage::A2aEventStore;
 
 /// Cross-instance backstop poll. A same-instance broker wake-up makes
@@ -54,6 +55,7 @@ fn closes_stream(state: TaskState) -> bool {
 /// away. The broker receiver is only a wake-up signal; the store is the
 /// source of every event.
 pub(crate) fn task_event_stream(
+    service: &Service,
     event_store: Arc<dyn A2aEventStore>,
     tenant: String,
     task_id: String,
@@ -63,7 +65,8 @@ pub(crate) fn task_event_stream(
 ) -> TaskEventStream {
     let (tx, rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
 
-    tokio::spawn(async move {
+    let timer = service.clone();
+    service.spawn(async move {
         let closes = snapshot
             .status()
             .and_then(|s| s.state().ok())
@@ -104,7 +107,7 @@ pub(crate) fn task_event_stream(
                         return;
                     }
                 }
-                _ = tokio::time::sleep(STORE_POLL_INTERVAL) => {}
+                _ = timer.sleep(STORE_POLL_INTERVAL) => {}
             }
         }
     });
@@ -165,14 +168,15 @@ mod tests {
     /// Open a stream over `store` with a snapshot in `state`. The
     /// returned broker keeps the wake-up channel alive, as a running
     /// server does.
-    fn open(
-        store: &InMemoryA2aStorage,
-        state: TaskState,
-    ) -> (TaskEventStream, TaskEventBroker) {
+    fn open(store: &InMemoryA2aStorage, state: TaskState) -> (TaskEventStream, TaskEventBroker) {
         let broker = TaskEventBroker::new();
         let wake_rx = broker.subscribe("t");
         let snapshot = Task::new("t", TaskStatus::new(state)).with_context_id("c");
+        // The scope stays open for the life of the test.
+        let (scope, service) = Service::on(turul_rt_core::RuntimeHandle::current());
+        std::mem::forget(scope);
         let stream = task_event_stream(
+            &service,
             Arc::new(store.clone()),
             String::new(),
             "t".into(),

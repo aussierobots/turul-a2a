@@ -46,8 +46,10 @@ use aws_lambda_events::event::streams::DynamoDbEventResponse;
 use lambda_runtime::{Error, LambdaEvent, service_fn};
 use turul_a2a::push::delivery::{PushDeliveryConfig, PushDeliveryWorker};
 use turul_a2a::push::{A2aPushDeliveryStore, PushDispatcher};
+use turul_a2a::server::Service;
 use turul_a2a::storage::{A2aPushNotificationStorage, A2aTaskStorage, InMemoryA2aStorage};
 use turul_a2a_aws_lambda::LambdaStreamRecoveryHandler;
+use turul_rt::RuntimeHandle;
 
 /// In a real deployment, replace this with
 /// `DynamoDbA2aStorage::new(config).await?` or whichever backend the
@@ -103,7 +105,15 @@ fn build_handler() -> Result<LambdaStreamRecoveryHandler, Error> {
         None,
         format!("stream-worker-{}", uuid_v7()),
     ));
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, task_storage));
+    // Deliveries run on this scope, which lasts as long as the process.
+    let (scope, service) = Service::on(RuntimeHandle::current());
+    std::mem::forget(scope);
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        task_storage,
+        service,
+    ));
     Ok(LambdaStreamRecoveryHandler::new(dispatcher))
 }
 

@@ -2,13 +2,12 @@
 //!
 //! Single entry point `spawn_tracked_executor` that:
 //!
-//! 1. Builds an [`InFlightHandle`] with a placeholder JoinHandle so the
-//!    executor body can capture `Arc<InFlightHandle>` via its EventSink.
+//! 1. Builds an [`InFlightHandle`] so the executor body can capture
+//!    `Arc<InFlightHandle>` via its EventSink.
 //! 2. Registers the handle in [`InFlightRegistry`] before the executor
 //!    runs, so the `:cancel` handler on this instance sees the live
 //!    task immediately.
-//! 3. Spawns the executor body on a tokio task and installs its real
-//!    JoinHandle via [`InFlightHandle::set_spawned`].
+//! 3. Spawns the executor body in the handle's own scope.
 //! 4. Spawns a supervisor task that awaits the executor JoinHandle and
 //!    owns a [`SupervisorSentinel`] drop-guard. The sentinel removes
 //!    the registry entry and aborts a still-live executor on every
@@ -45,12 +44,13 @@
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
-use turul_rt_core::CancellationToken;
 use turul_a2a_types::{Artifact, Message, Task, TaskState};
+use turul_rt_core::CancellationToken;
 
 use crate::error::A2aError;
 use crate::event_sink::EventSink;
 use crate::executor::{AgentExecutor, ExecutionContext};
+use crate::server::Service;
 use crate::server::in_flight::{InFlightHandle, InFlightKey, InFlightRegistry, SupervisorSentinel};
 use crate::storage::{A2aAtomicStore, A2aCancellationSupervisor, A2aTaskStorage};
 use crate::streaming::TaskEventBroker;
@@ -78,6 +78,8 @@ pub struct SpawnDeps {
     /// sink constructed here so executor-emitted terminal status
     /// commits fan out to registered push configs.
     pub push_dispatcher: Option<Arc<crate::push::PushDispatcher>>,
+    /// Runtime and scope the executor and its supervisor run on.
+    pub service: Service,
 }
 
 /// Per-spawn scope: identifies the task whose executor we are spawning
@@ -173,16 +175,10 @@ pub(crate) fn spawn_tracked_executor(
     let cancellation = CancellationToken::new();
     let (yielded_tx, yielded_rx) = oneshot::channel::<Task>();
 
-    // Placeholder JoinHandle — replaced below once the real executor
-    // task is spawned. The noop finishes immediately; we don't await
-    // it, we just use it as a valid JoinHandle to satisfy the current
-    // `InFlightHandle::new` contract until `set_spawned` overwrites.
-    let placeholder_jh = tokio::spawn(async {});
-
     let handle = Arc::new(InFlightHandle::new(
         cancellation.clone(),
         yielded_tx,
-        placeholder_jh,
+        deps.service.clone(),
     ));
 
     handle.set_identity(scope.owner.clone(), scope.context_id.clone());
@@ -215,11 +211,9 @@ pub(crate) fn spawn_tracked_executor(
     let exec_cancellation = cancellation.clone();
     let exec_sink = sink.clone();
 
-    let executor_jh = tokio::spawn(async move {
+    let executor_jh = handle.spawn(async move {
         run_executor_for_existing_task(exec_deps, exec_scope, exec_sink, exec_cancellation).await;
     });
-
-    handle.set_spawned(executor_jh);
 
     // Supervisor: holds the sentinel that removes the registry entry
     // and aborts a still-live executor on every exit path.
@@ -229,10 +223,9 @@ pub(crate) fn spawn_tracked_executor(
     let sup_sink = sink;
     let lease_tenant = key.0.clone();
     let lease_task_id = key.1.clone();
-    tokio::spawn(async move {
+    deps.service.spawn(async move {
         let _sentinel = SupervisorSentinel::new(sup_registry, sup_key, sup_handle.clone());
-        if let Some(jh) = sup_handle.take_spawned()
-            && let Err(e) = jh.await
+        if let Err(e) = executor_jh.await
             && e.is_panic()
         {
             let outcome = if sup_sink.is_closed() {
@@ -307,11 +300,10 @@ pub(crate) fn spawn_tracked_executor(
 pub async fn run_queued_executor_job(deps: SpawnDeps, scope: SpawnScope) {
     let cancellation = CancellationToken::new();
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
-    let placeholder_jh = tokio::spawn(async {});
     let in_flight_handle = Arc::new(InFlightHandle::new(
         cancellation.clone(),
         yielded_tx,
-        placeholder_jh,
+        deps.service.clone(),
     ));
     let sink = EventSink::new(
         scope.tenant.clone(),
@@ -329,7 +321,7 @@ pub async fn run_queued_executor_job(deps: SpawnDeps, scope: SpawnScope) {
 
 /// Run the executor body for an already-created task.
 ///
-/// Shared by the tokio-spawn path (`spawn_tracked_executor`) and the
+/// Shared by the local spawn path (`spawn_tracked_executor`) and the
 /// SQS-dispatch path (`LambdaA2aHandler::handle_sqs`) so both share the
 /// same load → execute → post-execute-detection flow. The caller owns
 /// constructing `sink` and `cancellation`; this function loads the

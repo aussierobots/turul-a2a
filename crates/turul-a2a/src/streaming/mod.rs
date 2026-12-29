@@ -147,7 +147,9 @@ impl TaskEventBroker {
     }
 
     fn channels(&self) -> MutexGuard<'_, HashMap<String, Arc<Channel>>> {
-        self.channels.lock().expect("TaskEventBroker Mutex poisoned")
+        self.channels
+            .lock()
+            .expect("TaskEventBroker Mutex poisoned")
     }
 
     /// Subscribe to wake-up notifications for a task.
@@ -268,14 +270,11 @@ mod tests {
         // Notify only task-a
         broker.notify("task-a");
 
-        assert!(
-            rx_a.changed().await,
-            "task-a subscriber should be notified"
-        );
+        assert!(rx_a.changed().await, "task-a subscriber should be notified");
 
-        // task-b should have nothing — use try_recv to avoid blocking
-        // (broadcast recv would block, so we check via a timeout)
-        let result = tokio::time::timeout(std::time::Duration::from_millis(50), rx_b.changed()).await;
+        // task-b has nothing, so waiting on it outlasts a short timeout.
+        let result =
+            tokio::time::timeout(std::time::Duration::from_millis(50), rx_b.changed()).await;
         assert!(result.is_err(), "task-b should NOT be notified");
     }
 

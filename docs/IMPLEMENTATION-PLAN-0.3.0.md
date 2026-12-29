@@ -130,11 +130,11 @@
 
 **Interfaces:**
 - Produces: `ExecutionContext::cancellation: turul_rt_core::CancellationToken`
-- Produces: `InFlightHandle::new(cancellation, yielded_tx: futures::channel::oneshot::Sender<Task>, scope: TaskScope)`. `abort()` cancels the scope. `set_spawned`, `take_spawned` and the placeholder task are deleted: the supervisor owns the executor's `JoinHandle`.
-- Produces: `pub struct Service { runtime: RuntimeHandle, scope: ScopeHandle }` in `src/server/service.rs`, a field of `AppState`. The server value alone owns the `TaskScope`; the Lambda handler owns its own. Until Task 7 deletes them, `into_router`, `into_routers` and `into_tonic_router` take `&self`, and their callers keep the server alive. Every executor, supervisor, cancel commit and loop is spawned on it.
-- Produces: `TaskEventBroker::subscribe(&self, tenant, task_id) -> TaskEvents` with `async fn changed(&mut self)`, over `event_listener::Event`.
+- Produces: `InFlightHandle::new(cancellation, yielded_tx, service: Service)`, which takes a child scope of the server's for the executor; `spawn` starts it there and `abort()` cancels the scope. `set_spawned`, `take_spawned` and the placeholder task are deleted: the supervisor owns the executor's `JoinHandle`. Tokio's channels and locks run on either backend, so they stay until the task that isolates Tokio.
+- Produces: `pub struct Service { runtime: RuntimeHandle, scope: ScopeHandle }` in `src/server/service.rs`, a field of `AppState`. The server value owns the `TaskScope`; the Lambda handler shares its own between its clones. Until Task 7 deletes them, `into_router`, `into_routers` and `into_tonic_router` leave the scope open for as long as the runtime runs, as their background work does today. Every executor, supervisor, cancel commit and loop is spawned on it.
+- Produces: `TaskEventBroker::subscribe(&self, task_id) -> TaskEvents` with `async fn changed(&mut self)`, over `event_listener::Event`.
 
-- [ ] **Step 1:** Write `every_serving_path_runs_the_background_loops` (a cancel marker written by another instance reaches an executor of a server that only built its router), `aborting_an_executor_leaves_other_executors_running`, and `an_event_committed_between_read_and_wait_is_not_missed` (broker). Port the substrate tests to the new handle.
+- [ ] **Step 1:** Write `every_serving_path_runs_the_background_loops` (the idle-task sweep still runs for a server that is only a router by now), `aborting_an_executor_leaves_other_executors_running`, and the broker tests that a notification sent before the wait wakes it once. Port the substrate tests to the new handle.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Replace the calls. Intervals become loops on `sleep_until`. Each keeps its present missed-tick rule. Lease renewal in particular stays at a fixed rate of `ttl / 3` from the start of a tick, skipping missed ticks; `a_slow_renewal_does_not_stretch_the_period` pins it. All loops start in `build()`.
 - [ ] **Step 4:** Run the full checks, then `git grep -nE 'tokio(_util|_stream)?::' crates/turul-a2a/src`. Expected: only `grpc/`, the SQL and DynamoDB stores, and what Task 7 replaces.

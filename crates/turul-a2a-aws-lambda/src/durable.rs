@@ -245,6 +245,7 @@ async fn drive_sqs_record(state: &AppState, record: SqsMessage) -> Result<(), St
         event_broker: state.event_broker.clone(),
         in_flight: state.in_flight.clone(),
         push_dispatcher: state.push_dispatcher.clone(),
+        service: state.service.clone(),
     };
     let scope = match SpawnScope::from_queued_job(&job) {
         Ok(scope) => scope,
@@ -417,12 +418,14 @@ mod handle_http_event_value_tests {
             cancellation_supervisor: s.clone(),
             push_delivery_store: None,
             push_dispatcher: None,
+            service: crate::test_service(),
             durable_executor_queue: None,
         };
         let router = turul_a2a::router::build_router(state.clone());
         LambdaA2aHandler {
             router,
             state,
+            _scope: crate::test_scope(),
             path_prefix: None,
         }
     }

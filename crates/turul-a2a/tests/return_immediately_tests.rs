@@ -95,6 +95,7 @@ fn base_state() -> AppState {
         cancellation_supervisor: Arc::new(s),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -468,6 +469,7 @@ async fn inline_push_config_storage_failure_compensates(send_path: &str) {
         cancellation_supervisor: inner.clone(),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
     let task_storage = state.task_storage.clone();

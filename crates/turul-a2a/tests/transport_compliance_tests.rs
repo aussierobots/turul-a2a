@@ -1,5 +1,7 @@
 //! Transport compliance tests — A2A-Version service parameter and Content-Type validation.
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -60,6 +62,7 @@ fn test_state() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }

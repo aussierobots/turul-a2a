@@ -6,6 +6,8 @@
 //! cancellation of a live executor is covered in `cancellation_tests.rs`;
 //! cross-instance streaming in `d3_streaming_tests.rs`.
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -67,6 +69,7 @@ fn two_instances() -> (axum::Router, axum::Router) {
         cancellation_supervisor: Arc::new(shared_storage.clone()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
 
@@ -83,6 +86,7 @@ fn two_instances() -> (axum::Router, axum::Router) {
         cancellation_supervisor: Arc::new(shared_storage),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
 

@@ -15,6 +15,8 @@
 //! The SQS dequeue contract (cancel marker, races, duplicates, batch
 //! failures) is tested in the Lambda crate, `tests/sqs_durable_tests.rs`.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -190,6 +192,7 @@ fn base_state(executor: Arc<dyn AgentExecutor>) -> AppState {
         cancellation_supervisor: s,
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -665,6 +668,7 @@ async fn pending_dispatch_skipped_when_no_push_configs() {
         cancellation_supervisor: s.clone(),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
     let router = build_router(state);
@@ -845,6 +849,7 @@ async fn durable_path_preserves_text_task_id_and_context_id_across_enqueue_deque
         event_broker: state.event_broker.clone(),
         in_flight: state.in_flight.clone(),
         push_dispatcher: state.push_dispatcher.clone(),
+        service: common::service(),
     };
     let scope = SpawnScope::from_queued_job(&job).expect("message round-trips");
     run_queued_executor_job(deps, scope).await;

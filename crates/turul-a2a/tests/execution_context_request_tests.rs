@@ -327,6 +327,7 @@ async fn durable_queue_envelope_carries_accepted_output_modes_and_request_metada
         cancellation_supervisor: storage,
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: Some(Arc::new(CapturingQueue { jobs: jobs.clone() })),
     };
 

@@ -90,6 +90,20 @@ mod stream_recovery;
 #[cfg(feature = "sqs")]
 mod durable;
 
+/// A scope for tests that assemble a handler by hand. It stays open with the handler.
+#[cfg(test)]
+pub(crate) fn test_scope() -> Arc<turul_rt_core::TaskScope> {
+    Arc::new(turul_rt_core::RuntimeHandle::current().scope())
+}
+
+/// A service whose scope stays open for the life of the test process.
+#[cfg(test)]
+pub(crate) fn test_service() -> turul_a2a::server::Service {
+    let (scope, service) = turul_a2a::server::Service::on(turul_rt_core::RuntimeHandle::current());
+    std::mem::forget(scope);
+    service
+}
+
 #[cfg(test)]
 mod builder_tests;
 #[cfg(test)]
@@ -466,6 +480,11 @@ impl LambdaA2aServerBuilder {
             }
         }
 
+        let runtime = turul_rt_core::RuntimeHandle::try_current().ok_or_else(|| {
+            A2aError::Internal("call build() from within a turul-rt runtime".into())
+        })?;
+        let (scope, service) = turul_a2a::server::Service::on(runtime);
+
         let state = AppState {
             executor,
             task_storage,
@@ -479,6 +498,7 @@ impl LambdaA2aServerBuilder {
             cancellation_supervisor,
             push_delivery_store,
             push_dispatcher: None,
+            service,
             durable_executor_queue: self.durable_executor_queue,
         };
 
@@ -509,6 +529,7 @@ impl LambdaA2aServerBuilder {
         Ok(LambdaA2aHandler {
             router,
             state,
+            _scope: Arc::new(scope),
             path_prefix,
         })
     }
@@ -527,6 +548,8 @@ pub struct LambdaA2aHandler {
     /// Held for SQS-event dispatch (`handle_sqs`) and the idle-task
     /// sweep (`cancel_idle_tasks`).
     state: AppState,
+    /// Everything the handler runs in the background; shared by its clones.
+    _scope: Arc<turul_rt_core::TaskScope>,
     /// Leading path segment to strip from each incoming HTTP request
     /// before the A2A router sees it. `None` = no stripping. Set via
     /// [`LambdaA2aServerBuilder::strip_path_prefix`].
@@ -897,12 +920,14 @@ mod handle_http_event_value_shape_tests {
             cancellation_supervisor: s.clone(),
             push_delivery_store: None,
             push_dispatcher: None,
+            service: crate::test_service(),
             durable_executor_queue: None,
         };
         let router = build_router(state.clone());
         LambdaA2aHandler {
             router,
             state,
+            _scope: crate::test_scope(),
             path_prefix: None,
         }
     }
@@ -1100,12 +1125,14 @@ mod handle_http_event_value_shape_tests {
             cancellation_supervisor: s.clone(),
             push_delivery_store: None,
             push_dispatcher: None,
+            service: crate::test_service(),
             durable_executor_queue: None,
         };
         let router = build_router(state.clone());
         let handler = LambdaA2aHandler {
             router,
             state,
+            _scope: crate::test_scope(),
             path_prefix: Some(Arc::from("/dev")),
         };
 

@@ -10,16 +10,18 @@
 //! field values, not counter increments. This is the canonical capture
 //! pattern for framework observability tests.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use secrecy::{ExposeSecret, SecretBox};
 use tokio::sync::Notify; // used by normal-exit test
 use tokio::sync::oneshot;
-use turul_rt_core::CancellationToken;
 use tracing::Level;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+use turul_rt_core::CancellationToken;
 
 use turul_a2a::server::in_flight::{
     InFlightHandle, InFlightKey, InFlightRegistry, InsertCollision, SupervisorSentinel,
@@ -148,16 +150,16 @@ async fn in_flight_registry_insert_remove_roundtrip() {
 
     // Task that waits for an explicit signal then exits — no sleep.
     let (exit_tx, exit_rx) = oneshot::channel::<()>();
-    let spawned = tokio::spawn(async move {
-        let _ = exit_rx.await;
-    });
 
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        spawned,
+        common::service(),
     ));
+    let spawned = handle.spawn(async move {
+        let _ = exit_rx.await;
+    });
 
     registry
         .try_insert(key.clone(), Arc::clone(&handle))
@@ -169,10 +171,7 @@ async fn in_flight_registry_insert_remove_roundtrip() {
 
     // Release the spawned task and let it resolve.
     let _ = exit_tx.send(());
-    let taken = handle
-        .take_spawned()
-        .expect("JoinHandle should still be in the handle");
-    taken.await.expect("spawned task should complete cleanly");
+    spawned.await.expect("spawned task should complete cleanly");
 
     let removed = registry.remove_if_current(&key, &handle);
     assert!(
@@ -194,17 +193,16 @@ async fn supervisor_sentinel_drops_on_normal_exit_removes_entry() {
 
     let exit_notify = Arc::new(Notify::new());
     let exit_notify_task = Arc::clone(&exit_notify);
-    let spawned = tokio::spawn(async move {
-        exit_notify_task.notified().await;
-    });
-    let abort_handle = spawned.abort_handle();
 
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        spawned,
+        common::service(),
     ));
+    let abort_handle = handle.spawn(async move {
+        exit_notify_task.notified().await;
+    });
     registry
         .try_insert(key.clone(), Arc::clone(&handle))
         .expect("first insert must succeed");
@@ -217,15 +215,15 @@ async fn supervisor_sentinel_drops_on_normal_exit_removes_entry() {
 
         // Release the spawned task and await its resolution explicitly.
         exit_notify.notify_one();
-        let taken = handle.take_spawned().expect("spawned handle present");
-        taken.await.expect("spawned task should complete cleanly");
+        abort_handle
+            .await
+            .expect("spawned task should complete cleanly");
     }
 
     assert!(
         registry.get(&key).is_none(),
         "registry entry must be removed on sentinel Drop"
     );
-    assert!(abort_handle.is_finished(), "spawned task must be finished");
 }
 
 /// Test 3: sentinel Drop on panic unwind still cleans up the registry entry
@@ -239,16 +237,16 @@ async fn supervisor_sentinel_drops_on_panic_still_cleans_up() {
     // `trap_tx.closed()` resolves once the task's future (holding
     // `trap_rx`) has been dropped, i.e. once the abort has taken effect.
     let (mut trap_tx, trap_rx) = oneshot::channel::<()>();
-    let spawned = tokio::spawn(async move {
-        let _ = trap_rx.await;
-    });
 
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        spawned,
+        common::service(),
     ));
+    let _spawned = handle.spawn(async move {
+        let _ = trap_rx.await;
+    });
     registry
         .try_insert(key.clone(), Arc::clone(&handle))
         .expect("first insert must succeed");
@@ -311,16 +309,16 @@ async fn supervisor_panic_emits_structured_event() {
     let key = make_key(tenant, task_id);
 
     let (_trap_tx, trap_rx) = oneshot::channel::<()>();
-    let spawned = tokio::spawn(async move {
-        let _ = trap_rx.await;
-    });
 
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        spawned,
+        common::service(),
     ));
+    let _spawned = handle.spawn(async move {
+        let _ = trap_rx.await;
+    });
     registry
         .try_insert(key.clone(), Arc::clone(&handle))
         .expect("first insert must succeed");
@@ -394,7 +392,7 @@ async fn yielded_oneshot_fires_once_under_concurrent_triggers() {
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        tokio::spawn(async {}),
+        common::service(),
     ));
 
     // Barrier: N trigger tasks + 1 main thread = N+1 parties. All block
@@ -513,20 +511,19 @@ async fn secrecy_newtype_never_leaks_in_debug_or_display() {
 /// sender that releases the task.
 fn make_waiting_handle() -> (
     Arc<InFlightHandle>,
-    tokio::task::AbortHandle,
+    turul_rt_core::JoinHandle<()>,
     oneshot::Sender<()>,
 ) {
     let (exit_tx, exit_rx) = oneshot::channel::<()>();
-    let spawned = tokio::spawn(async move {
-        let _ = exit_rx.await;
-    });
-    let abort_handle = spawned.abort_handle();
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        spawned,
+        common::service(),
     ));
+    let abort_handle = handle.spawn(async move {
+        let _ = exit_rx.await;
+    });
     (handle, abort_handle, exit_tx)
 }
 
@@ -571,14 +568,8 @@ async fn try_insert_rejects_duplicate_without_overwrite() {
     // Cleanup: release both spawned tasks so the test doesn't leak them.
     let _ = exit_a.send(());
     let _ = exit_b.send(());
-    if let Some(h) = handle_a.take_spawned() {
-        let _ = h.await;
-    }
-    if let Some(h) = handle_b.take_spawned() {
-        let _ = h.await;
-    }
-    drop(abort_a);
-    drop(abort_b);
+    let _ = abort_a.await;
+    let _ = abort_b.await;
 }
 
 /// Test 8 (the core collision-safety invariant): a stale sentinel for
@@ -642,14 +633,8 @@ async fn stale_sentinel_does_not_remove_newer_handle_for_same_key() {
     // Cleanup.
     let _ = exit_a.send(());
     let _ = exit_b.send(());
-    if let Some(h) = handle_a.take_spawned() {
-        let _ = h.await;
-    }
-    if let Some(h) = handle_b.take_spawned() {
-        let _ = h.await;
-    }
-    drop(abort_a);
-    drop(abort_b);
+    let _ = abort_a.await;
+    let _ = abort_b.await;
 }
 
 /// Test 9: a stale sentinel still aborts its OWN spawned task even though
@@ -714,11 +699,20 @@ async fn stale_sentinel_still_aborts_own_spawned_handle() {
 
     // Cleanup: release B and await its natural exit.
     let _ = exit_b.send(());
-    if let Some(h) = handle_b.take_spawned() {
-        let _ = h.await;
-    }
-    // A was aborted — its take_spawned returns the already-aborted handle.
-    if let Some(h) = handle_a.take_spawned() {
-        let _ = h.await; // JoinError::cancelled — swallowed.
-    }
+    let _ = abort_b.await;
+    let _ = abort_a.await; // JoinError::cancelled — swallowed.
+}
+
+/// Each executor has a scope of its own, so aborting one reaches no other.
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn aborting_an_executor_leaves_other_executors_running() {
+    let (handle_a, running_a, _keep_a) = make_waiting_handle();
+    let (_handle_b, running_b, exit_b) = make_waiting_handle();
+
+    handle_a.abort();
+    assert!(running_a.await.is_err(), "A was aborted");
+    assert!(!running_b.is_finished(), "B is still running");
+
+    let _ = exit_b.send(());
+    running_b.await.expect("B ran to completion");
 }

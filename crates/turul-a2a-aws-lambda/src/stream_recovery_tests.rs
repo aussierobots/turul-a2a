@@ -66,7 +66,12 @@ async fn build_stack() -> (
         None,
         "stream-recovery-test".into(),
     ));
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, task_storage));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        task_storage,
+        crate::test_service(),
+    ));
     (storage, dispatcher, delivery)
 }
 
@@ -420,7 +425,12 @@ async fn stream_transient_storage_error_surfaces_batch_item_failure() {
         "flaky-test".into(),
     ));
     let push_storage: Arc<dyn A2aPushNotificationStorage> = storage.clone();
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, flaky));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        flaky,
+        crate::test_service(),
+    ));
 
     let handler = LambdaStreamRecoveryHandler::new(dispatcher);
     let event = event_with_records(vec![make_insert_record(

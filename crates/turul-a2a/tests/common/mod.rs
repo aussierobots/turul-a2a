@@ -170,3 +170,11 @@ pub fn with_a2a_version(mut req: tonic::Request<()>) -> Result<tonic::Request<()
     );
     Ok(req)
 }
+
+/// A service whose scope stays open for the life of the test process.
+#[allow(dead_code)]
+pub fn service() -> turul_a2a::server::Service {
+    let (scope, service) = turul_a2a::server::Service::on(turul_rt_core::RuntimeHandle::current());
+    std::mem::forget(scope);
+    service
+}

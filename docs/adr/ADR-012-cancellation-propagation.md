@@ -93,7 +93,7 @@ The poll is per-tenant: each tick issues one query per tenant with active in-fli
 struct SupervisorSentinel {
     registry: Arc<InFlightRegistry>,
     key: (String, String),             // (tenant, task_id)
-    spawned: Option<JoinHandle<()>>,   // the executor
+    handle: Arc<InFlightHandle>,       // owns the executor's task scope
     yielded_fired: Arc<AtomicBool>,
     // ... minimal state needed for cleanup ...
 }
@@ -102,11 +102,7 @@ impl Drop for SupervisorSentinel {
     fn drop(&mut self) {
         // Runs on normal exit AND panic unwind — tokio task panics
         // unwind the task, which drops locals, which fires this.
-        if let Some(handle) = self.spawned.take() {
-            if !handle.is_finished() {
-                handle.abort();  // guarantees executor cleanup
-            }
-        }
+        self.handle.abort();  // cancels the executor's scope
         self.registry.remove(&self.key);  // guarantees registry entry cleanup
         // `yielded` is NOT fired from the drop path — if the supervisor
         // panicked before a terminal committed, blocking send stays waiting
@@ -426,7 +422,7 @@ These gate ADR-012 acceptance. Timing assertions run on tokio's paused clock, so
 
 **R5 — Supervisor task panic must not leak registry entries or zombie executors**. The orphan-cancel path in §5 resolves *storage state* only — it does not stop a running executor or free a leaked `InFlightHandle`. Leaving panicked supervisors silently orphaned would undermine ADR-010's cleanup guarantees. Mitigated as follows:
 
-1. **`SupervisorSentinel` drop-guard** (§3): the supervisor task body is wrapped around a sentinel whose `Drop` impl runs on all exit paths — normal completion, error, AND panic unwind. The sentinel aborts the executor's `JoinHandle` (if still running) and removes the in-flight registry entry. This is the floor: a panicked supervisor still cleans up via unwind semantics.
+1. **`SupervisorSentinel` drop-guard** (§3): the supervisor task body is wrapped around a sentinel whose `Drop` impl runs on all exit paths — normal completion, error, AND panic unwind. The sentinel cancels the executor's task scope and removes the in-flight registry entry. This is the floor: a panicked supervisor still cleans up via unwind semantics.
 
 2. **Panic is a framework invariant violation, surfaced loudly**: supervisor panics emit an ERROR-level tracing event at `turul_a2a::supervisor_panic` with task_id + tenant fields. Deployments SHOULD alert on that event. The process does not crash (tokio's default catches panics at the task boundary) but the panic is not hidden.
 
@@ -478,3 +474,4 @@ Taken together: panicked supervisors do not leak registry entries, do not leave 
 - 2026-10-25 — Abort after grace (§3): a cancel's token trip arms an abort of the executor `cancel_handler_grace` later, owned by `InFlightHandle::cancel_then_abort_after` on both the same-instance and the cross-instance path; an executor that committed its own terminal state is not aborted (an interrupt commit does not count, so the handle tracks the executor's terminal commit separately from `yielded`). The grace wait and fallback commit run detached from the request so a dropped request cannot strand the task after the abort, and a grace-poll read failure no longer ends the cancel early (§2). §10 gains `supervisor_list_executor_held_tasks`, the one store-wide supervisor read, for ADR-028. Previously an executor that ignored the token kept running behind a CANCELED task; the blocking-send timeout already aborted. `run_cross_instance_cancel_poller` takes the abort grace. §2 configuration, §9 table, R2 and test #4 (cancel wins: the executor is now aborted and never reaches `complete()`; the late-write refusal moves to a cross-instance sub-case) updated; tests #16–#21 added. §5 points restart orphans at ADR-028.
 - 2026-10-25 — Abort deadline split from the handler wait: `cancel_abort_grace` (default 5s) sets when a cancelled executor is aborted, on both the handler and the cross-instance poller paths; `cancel_handler_grace` is only the handler's wait (§2, §3, §9; test #22). §5 and §10 point to ADR-029's executor lease, which replaces ADR-028's startup reconciliation; the supervisor trait loses `supervisor_list_executor_held_tasks` and gains the two lease methods.
 - 2026-10-25 — Trait listing gains `supervisor_list_idle_client_held_tasks` (ADR-026 §2a); the listing row type is renamed `SupervisedTask`.
+- 2026-12-29 — §3: the sentinel aborts the executor by cancelling its task scope (ADR-034).

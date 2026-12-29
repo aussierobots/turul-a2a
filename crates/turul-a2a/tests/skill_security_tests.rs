@@ -168,8 +168,8 @@ impl A2aMiddleware for BearerContributingMiddleware {
 /// the merged `security_schemes` map causes server build to fail with
 /// `InvalidRequest` naming the failing surface (`agent_card`), the
 /// agent-level requirement, and the offending scheme.
-#[test]
-fn server_build_rejects_agent_requirement_with_undeclared_scheme() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn server_build_rejects_agent_requirement_with_undeclared_scheme() {
     let mut public = base_card(vec![]);
     public
         .security_requirements
@@ -204,8 +204,8 @@ fn server_build_rejects_agent_requirement_with_undeclared_scheme() {
 /// is not in the merged `security_schemes` map causes server build to
 /// fail with `InvalidRequest` naming the surface, the skill id and the
 /// scheme.
-#[test]
-fn server_build_rejects_skill_requirement_with_undeclared_scheme() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn server_build_rejects_skill_requirement_with_undeclared_scheme() {
     let public = base_card(vec![skill_with_requirement("search", "bearer")]);
 
     let msg = build_error_message(
@@ -236,8 +236,8 @@ fn server_build_rejects_skill_requirement_with_undeclared_scheme() {
 /// extended card — the public card here is valid. Without this surface
 /// covered, the extended card could ship a reference the public card
 /// would have caught.
-#[test]
-fn server_build_rejects_extended_card_skill_requirement_with_undeclared_scheme() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn server_build_rejects_extended_card_skill_requirement_with_undeclared_scheme() {
     let public = base_card(vec![]);
     let extended = base_card(vec![skill_with_requirement("ext-only", "bearer")]);
 

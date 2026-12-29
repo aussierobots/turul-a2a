@@ -27,8 +27,8 @@ use axum::body::Body;
 use http::Request;
 use http_body_util::BodyExt;
 use tokio::sync::oneshot;
-use turul_rt_core::CancellationToken;
 use tower::ServiceExt;
+use turul_rt_core::CancellationToken;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -275,6 +275,7 @@ fn state_on(storage: InMemoryA2aStorage, executor: Arc<dyn AgentExecutor>) -> Ap
         cancellation_supervisor: Arc::new(storage),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -348,9 +349,13 @@ async fn advance_to_working(
 fn install_in_flight(state: &AppState, tenant: &str, task_id: &str) -> CancellationToken {
     let token = CancellationToken::new();
     let exposed = token.clone();
-    let spawned = tokio::spawn(async move { token.cancelled().await });
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
-    let handle = Arc::new(InFlightHandle::new(exposed.clone(), yielded_tx, spawned));
+    let handle = Arc::new(InFlightHandle::new(
+        exposed.clone(),
+        yielded_tx,
+        common::service(),
+    ));
+    handle.spawn(async move { token.cancelled().await });
     state
         .in_flight
         .try_insert((tenant.to_string(), task_id.to_string()), handle)
@@ -718,6 +723,7 @@ async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             Duration::from_millis(50),
             state_a.runtime_config.cancel_handler_grace,
             shutdown.clone(),
@@ -843,6 +849,7 @@ async fn cancel_wins_cross_instance_late_write_is_refused() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             Duration::from_millis(50),
             Duration::from_secs(60),
             shutdown.clone(),
@@ -1029,6 +1036,7 @@ async fn cross_instance_cancel_aborts_executor_ignoring_token() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             poll_interval,
             grace,
             shutdown.clone(),
@@ -1483,6 +1491,7 @@ async fn cross_instance_poll_issues_one_query_per_tenant_per_tick() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state.in_flight.clone(),
             supervisor.clone(),
+            common::service(),
             interval,
             Duration::from_secs(5),
             shutdown.clone(),
@@ -1535,16 +1544,16 @@ async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
     seed_task(&storage, tenant, owner, "t-bystander").await;
 
     let (probe_tx, probe_rx) = oneshot::channel::<()>();
-    let executor = tokio::spawn(async move {
-        let _probe = probe_rx;
-        std::future::pending::<()>().await
-    });
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        executor,
+        common::service(),
     ));
+    handle.spawn(async move {
+        let _probe = probe_rx;
+        std::future::pending::<()>().await
+    });
     let key = (tenant.to_string(), task_id.to_string());
     state
         .in_flight
@@ -1927,6 +1936,7 @@ async fn blocking_send_on_one_instance_returns_a_cancel_made_on_another() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             poll_interval,
             state_a.runtime_config.cancel_abort_grace,
             shutdown.clone(),

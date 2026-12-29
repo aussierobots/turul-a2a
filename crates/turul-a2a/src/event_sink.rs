@@ -619,6 +619,12 @@ mod tests {
     // =========================================================
 
     use crate::server::in_flight::InFlightHandle;
+
+    fn test_service() -> crate::server::Service {
+        let (scope, service) = crate::server::Service::on(turul_rt_core::RuntimeHandle::current());
+        std::mem::forget(scope);
+        service
+    }
     use crate::storage::InMemoryA2aStorage;
     use turul_a2a_types::{Artifact, Part, Task};
 
@@ -653,15 +659,12 @@ mod tests {
             .await
             .expect("advance to WORKING");
 
-        // Build an InFlightHandle with a fresh yielded oneshot. The
-        // spawned JoinHandle here is a detached noop — the sink never
-        // touches `spawned`, so a synthetic one is fine.
+        // Build an InFlightHandle with a fresh yielded oneshot.
         let (yielded_tx, yielded_rx) = tokio::sync::oneshot::channel::<Task>();
-        let noop_join = tokio::spawn(async {});
         let handle = Arc::new(InFlightHandle::new(
             turul_rt_core::CancellationToken::new(),
             yielded_tx,
-            noop_join,
+            test_service(),
         ));
 
         let task_storage: Arc<dyn crate::storage::A2aTaskStorage> = storage.clone();
@@ -922,11 +925,10 @@ mod tests {
         // Construct a brand-new sink — its in-memory closed flag starts
         // false, so the check lands at the storage layer.
         let (yielded_tx2, _yielded_rx2) = tokio::sync::oneshot::channel::<Task>();
-        let noop_join2 = tokio::spawn(async {});
         let handle2 = Arc::new(InFlightHandle::new(
             turul_rt_core::CancellationToken::new(),
             yielded_tx2,
-            noop_join2,
+            test_service(),
         ));
         let task_storage2: Arc<dyn crate::storage::A2aTaskStorage> = storage.clone();
         let atomic_store2: Arc<dyn A2aAtomicStore> = storage.clone();

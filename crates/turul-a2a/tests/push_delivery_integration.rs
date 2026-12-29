@@ -26,6 +26,8 @@
 //! knobs are shrunk to milliseconds so wall-clock assertions stay
 //! under a second.
 
+mod common;
+
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -899,8 +901,12 @@ async fn reclaim_sweep_redispatches_after_persistent_terminal_failure() {
 
     let push_storage: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> = inner.clone();
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
-    let dispatcher =
-        PushDispatcher::new(worker.clone(), push_storage.clone(), task_storage.clone());
+    let dispatcher = PushDispatcher::new(
+        worker.clone(),
+        push_storage.clone(),
+        task_storage.clone(),
+        common::service(),
+    );
 
     // Seed a task in storage so the redispatch path's get_task
     // succeeds. Use the owner-scoped atomic store since that's what
@@ -1355,7 +1361,8 @@ async fn redispatch_read_error_leaves_row_reclaimable() {
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
     let push_storage_trait: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> =
         push_storage.clone();
-    let dispatcher = PushDispatcher::new(worker, push_storage_trait, task_storage);
+    let dispatcher =
+        PushDispatcher::new(worker, push_storage_trait, task_storage, common::service());
 
     // Seed task + config.
     let tenant = "tenant-rd";
@@ -1498,7 +1505,8 @@ async fn pending_dispatch_marker_recovers_persistent_list_configs_outage() {
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
     let push_storage_trait: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> =
         push_storage.clone();
-    let dispatcher = PushDispatcher::new(worker, push_storage_trait, task_storage);
+    let dispatcher =
+        PushDispatcher::new(worker, push_storage_trait, task_storage, common::service());
 
     let tenant = "tenant-pd";
     let task_id = "task-pd-1";
@@ -1643,7 +1651,8 @@ async fn initial_dispatch_retries_list_configs_on_transient_failure() {
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
     let push_storage_trait: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> =
         push_storage.clone();
-    let dispatcher = PushDispatcher::new(worker, push_storage_trait, task_storage);
+    let dispatcher =
+        PushDispatcher::new(worker, push_storage_trait, task_storage, common::service());
 
     let tenant = "tenant-ld";
     let task_id = "task-ld-1";

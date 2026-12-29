@@ -77,6 +77,9 @@ pub struct AppState {
     /// registered push configs by the same contract.
     pub push_dispatcher: Option<Arc<crate::push::PushDispatcher>>,
 
+    /// Runtime and scope that executors, commits and background loops run on.
+    pub service: crate::server::Service,
+
     /// Durable executor queue. When `Some`, the
     /// `return_immediately = true` path in
     /// [`core_send_message`] enqueues a
@@ -86,7 +89,7 @@ pub struct AppState {
     /// through `LambdaA2aServerBuilder::with_durable_executor` /
     /// `with_sqs_return_immediately` in `turul-a2a-aws-lambda`; the
     /// long-lived [`crate::server::A2aServerBuilder`] keeps this
-    /// `None` because `tokio::spawn` is already durable in a
+    /// `None` because a spawned task is already durable in a
     /// long-lived process.
     pub durable_executor_queue: Option<Arc<dyn crate::durable_executor::DurableExecutorQueue>>,
 }
@@ -610,6 +613,7 @@ pub(crate) async fn open_send_stream(
         event_broker: state.event_broker.clone(),
         in_flight: state.in_flight.clone(),
         push_dispatcher: state.push_dispatcher.clone(),
+        service: state.service.clone(),
     };
     let scope = crate::server::spawn::SpawnScope {
         tenant: tenant.to_string(),
@@ -632,6 +636,7 @@ pub(crate) async fn open_send_stream(
     )?;
 
     Ok(task_event_stream(
+        &state.service,
         state.event_store,
         tenant.to_string(),
         target.task_id,
@@ -685,6 +690,7 @@ pub(crate) async fn open_subscribe_stream(
     let wake_rx = state.event_broker.subscribe(task_id);
 
     Ok(task_event_stream(
+        &state.service,
         state.event_store,
         tenant.to_string(),
         task_id.to_string(),
@@ -1407,6 +1413,7 @@ pub async fn core_send_message(
         event_broker: state.event_broker.clone(),
         in_flight: state.in_flight.clone(),
         push_dispatcher: state.push_dispatcher.clone(),
+        service: state.service.clone(),
     };
     let scope = crate::server::spawn::SpawnScope {
         tenant: tenant.to_string(),
@@ -1515,7 +1522,7 @@ async fn await_yielded_with_two_deadlines(
     task_id: &str,
     context_id: &str,
 ) -> Result<Task, A2aError> {
-    let soft = tokio::time::Instant::now() + state.runtime_config.blocking_task_timeout;
+    let soft = state.service.now() + state.runtime_config.blocking_task_timeout;
     let hard = soft + state.runtime_config.timeout_abort_grace;
 
     // Soft wait: wait for yielded, the soft deadline, or a cancel that
@@ -1523,7 +1530,7 @@ async fn await_yielded_with_two_deadlines(
     // instance's cancel marker).
     let soft_outcome = tokio::select! {
         result = &mut yielded_rx => YieldedOutcome::Yielded(result.ok()),
-        _ = tokio::time::sleep_until(soft) => YieldedOutcome::SoftTimeout,
+        _ = state.service.sleep_until(soft) => YieldedOutcome::SoftTimeout,
         _ = cancellation.cancelled() => YieldedOutcome::Cancelled,
     };
 
@@ -1552,8 +1559,8 @@ async fn await_yielded_with_two_deadlines(
                             )
                         });
                     }
-                    _ = tokio::time::sleep_until(hard) => break,
-                    _ = tokio::time::sleep(poll_interval) => {
+                    _ = state.service.sleep_until(hard) => break,
+                    _ = state.service.sleep(poll_interval) => {
                         if let Some(task) = state
                             .task_storage
                             .get_task(tenant, task_id, owner, None)
@@ -1582,7 +1589,7 @@ async fn await_yielded_with_two_deadlines(
 
     let cooperative_outcome = tokio::select! {
         result = &mut yielded_rx => YieldedOutcome::Yielded(result.ok()),
-        _ = tokio::time::sleep_until(hard) => YieldedOutcome::HardTimeout,
+        _ = state.service.sleep_until(hard) => YieldedOutcome::HardTimeout,
     };
 
     if let YieldedOutcome::Yielded(Some(task)) = cooperative_outcome {
@@ -1866,11 +1873,13 @@ pub async fn core_cancel_task(
     let tenant = tenant.to_string();
     let owner = owner.to_string();
     let task_id = task_id.to_string();
-    tokio::spawn(async move {
-        cancel_grace_then_commit(state, &tenant, &owner, &task_id, &context_id).await
-    })
-    .await
-    .map_err(|e| A2aError::Internal(format!("cancel task failed: {e}")))?
+    let service = state.service.clone();
+    service
+        .spawn(async move {
+            cancel_grace_then_commit(state, &tenant, &owner, &task_id, &context_id).await
+        })
+        .await
+        .map_err(|e| A2aError::Internal(format!("cancel task failed: {e}")))?
 }
 
 /// Cancel steps 5 and 6: grace-wait, then force-commit `CANCELED`.
@@ -1883,10 +1892,10 @@ async fn cancel_grace_then_commit(
 ) -> Result<Json<serde_json::Value>, A2aError> {
     // Grace-wait with poll. Return early if the task reaches
     // a terminal state via the executor's cooperative response.
-    let deadline = tokio::time::Instant::now() + state.runtime_config.cancel_handler_grace;
+    let deadline = state.service.now() + state.runtime_config.cancel_handler_grace;
     let poll_interval = state.runtime_config.cancel_handler_poll_interval;
     loop {
-        let now = tokio::time::Instant::now();
+        let now = state.service.now();
         if now >= deadline {
             break;
         }
@@ -1924,12 +1933,12 @@ async fn cancel_grace_then_commit(
             }
         }
 
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(state.service.now());
         if remaining.is_zero() {
             break;
         }
         let sleep_for = std::cmp::min(poll_interval, remaining);
-        tokio::time::sleep(sleep_for).await;
+        state.service.sleep(sleep_for).await;
     }
 
     // Grace expired. Force-commit CANCELED via atomic store.

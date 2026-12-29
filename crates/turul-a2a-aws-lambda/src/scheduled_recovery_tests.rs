@@ -48,7 +48,12 @@ async fn build_stack() -> (
         None,
         "scheduled-recovery-test".into(),
     ));
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, task_storage));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        task_storage,
+        crate::test_service(),
+    ));
     (storage, dispatcher, delivery)
 }
 
@@ -267,7 +272,12 @@ async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
         "flaky-sched-test".into(),
     ));
     let push_storage: Arc<dyn A2aPushNotificationStorage> = storage.clone();
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, flaky));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        flaky,
+        crate::test_service(),
+    ));
 
     let handler = LambdaScheduledRecoveryHandler::new(dispatcher, delivery.clone()).with_config(
         LambdaScheduledRecoveryConfig {

@@ -5,11 +5,15 @@ pub mod in_flight;
 pub mod liveness;
 pub use liveness::IdleSweep;
 pub mod obs;
+mod service;
 pub mod spawn;
+pub use service::Service;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+
+use turul_rt_core::TaskScope;
 
 use crate::error::A2aError;
 use crate::executor::AgentExecutor;
@@ -112,7 +116,7 @@ pub struct RuntimeConfig {
     pub push_reclaim_sweep_batch: usize,
 
     /// Interval for the opt-in retention-maintenance loop, or `None` to
-    /// disable it. When `Some`, `A2aServer::run` spawns a background
+    /// disable it. When `Some`, `build()` spawns a background
     /// task that calls `cleanup_expired` on the event store on this
     /// cadence to reap expired events and tasks. `None` (default) means
     /// no maintenance loop runs — the server never deletes on a timer.
@@ -126,7 +130,7 @@ pub struct RuntimeConfig {
     /// `SendMessageConfiguration.return_immediately = true`.
     ///
     /// `true` (default) — the runtime keeps the process alive after
-    /// the HTTP response returns so `tokio::spawn`'d executors run to
+    /// the HTTP response returns so spawned executors run to
     /// completion. Every long-lived host (`A2aServer::run`, ECS,
     /// Fargate, AppRunner, Kubernetes, bare VM) sets this.
     ///
@@ -277,7 +281,7 @@ impl A2aServerBuilder {
     /// `FAILED`. A task whose server died is failed between `ttl` and
     /// `2 * ttl` after its last renewal. Off by default; without it no
     /// lease is written, renewed or reaped. `build()` rejects a zero
-    /// `ttl`, and rejects the lease when no tokio runtime is current.
+    /// `ttl`, and rejects the lease when no turul-rt runtime is current.
     ///
     /// Operator contract:
     ///
@@ -309,7 +313,7 @@ impl A2aServerBuilder {
     /// latest committed status is `INPUT_REQUIRED` or `AUTH_REQUIRED`
     /// (it is watched again once it returns to `WORKING`), or once its
     /// cancellation token is tripped. Off by default. `build()` rejects a zero
-    /// `timeout`, and rejects the watchdog when no tokio runtime is
+    /// `timeout`, and rejects the watchdog when no turul-rt runtime is
     /// current.
     pub fn executor_stall_timeout(mut self, timeout: Duration) -> Self {
         self.runtime_config.executor_stall_timeout = Some(timeout);
@@ -330,7 +334,7 @@ impl A2aServerBuilder {
     /// that lands in the same storage round trip as the sweep's commit is
     /// lost to the cancel. On DynamoDB each sweep scans the tasks table.
     /// `build()` rejects a zero `timeout`, and rejects the option when no
-    /// tokio runtime is current.
+    /// turul-rt runtime is current.
     pub fn idle_task_timeout(mut self, timeout: Duration) -> Self {
         self.runtime_config.idle_task_timeout = Some(timeout);
         self
@@ -492,7 +496,7 @@ impl A2aServerBuilder {
 
     /// Enable the opt-in retention-maintenance loop.
     ///
-    /// `A2aServer::run` spawns a background task that calls
+    /// `build()` spawns a background task that calls
     /// `cleanup_expired` on the storage backend every `interval`. Each
     /// call also removes failed push-delivery records past
     /// [`Self::push_failed_delivery_retention`].
@@ -623,7 +627,8 @@ impl A2aServerBuilder {
     /// # Errors
     ///
     /// Returns `A2aError::Internal` when no executor is set, a lease, stall or
-    /// idle timeout is zero or is enabled outside a tokio runtime, the storage
+    /// idle timeout is zero, the push reclaim sweep or maintenance interval is zero, no turul-rt
+    /// runtime is current, the storage
     /// backends differ, push delivery and the atomic store's push dispatch
     /// disagree, `push_claim_expiry` does not exceed the push retry horizon, or
     /// middleware contributions define the same security scheme differently.
@@ -650,17 +655,24 @@ impl A2aServerBuilder {
                 "idle_task_timeout must be greater than zero".into(),
             ));
         }
-        if (liveness.executor_lease_ttl.is_some()
-            || liveness.executor_stall_timeout.is_some()
-            || liveness.idle_task_timeout.is_some())
-            && tokio::runtime::Handle::try_current().is_err()
-        {
+        if self.runtime_config.push_reclaim_sweep_interval.is_zero() {
             return Err(A2aError::Internal(
-                "executor_lease, executor_stall_timeout and idle_task_timeout start \
-                 background tasks: call build() from within a tokio runtime"
-                    .into(),
+                "push_reclaim_sweep_interval must be greater than zero".into(),
             ));
         }
+        if self
+            .runtime_config
+            .maintenance_interval
+            .is_some_and(|d| d.is_zero())
+        {
+            return Err(A2aError::Internal(
+                "maintenance interval must be greater than zero".into(),
+            ));
+        }
+        let runtime = turul_rt_core::RuntimeHandle::try_current().ok_or_else(|| {
+            A2aError::Internal("call build() from within a turul-rt runtime".into())
+        })?;
+        let (scope, service) = Service::on(runtime);
 
         let default_storage = InMemoryA2aStorage::new();
         let task_storage = self
@@ -786,6 +798,7 @@ impl A2aServerBuilder {
                     Arc::new(worker),
                     push_storage.clone(),
                     task_storage.clone(),
+                    service.clone(),
                 )))
             } else {
                 None
@@ -823,14 +836,17 @@ impl A2aServerBuilder {
             cancellation_supervisor,
             push_delivery_store,
             push_dispatcher,
-            // A long-lived binary server never enqueues:
-            // `tokio::spawn` is durable in this runtime.
+            service,
+            // A long-lived binary server never enqueues: a spawned task is
+            // durable in its process.
             durable_executor_queue: None,
         };
         crate::server::liveness::spawn_loops(&state);
+        spawn_server_loops(&state);
 
         Ok(A2aServer {
             state,
+            scope: Some(scope),
             merged_security: merged,
             bind_addr: self.bind_addr,
         })
@@ -840,6 +856,138 @@ impl A2aServerBuilder {
 impl Default for A2aServerBuilder {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Start the cross-instance cancel poller, the push reclaim sweep and retention maintenance on
+/// the server's scope. Every way of serving a built server gets them.
+fn spawn_server_loops(state: &AppState) {
+    let config = &state.runtime_config;
+    let service = state.service.clone();
+
+    service.spawn(crate::server::in_flight::run_cross_instance_cancel_poller(
+        Arc::clone(&state.in_flight),
+        Arc::clone(&state.cancellation_supervisor),
+        service.clone(),
+        config.cross_instance_cancel_poll_interval,
+        config.cancel_abort_grace,
+        turul_rt_core::CancellationToken::new(),
+    ));
+
+    // Push-delivery reclaim loop. Two
+    // enumerations run per tick:
+    //
+    // 1. `list_stale_pending_dispatches` — events whose initial
+    //    fan-out died (e.g. persistent config-store outage)
+    //    before any claim rows were created. The dispatcher
+    //    reloads the task and re-runs the fan-out; each
+    //    per-config delivery then creates or refreshes its
+    //    claim row.
+    //
+    // 2. `list_reclaimable_claims` — claim rows that reached a
+    //    non-terminal expired state (worker exhausted its
+    //    bounded persist retry). The dispatcher re-invokes
+    //    `deliver()` which re-claims and re-POSTs.
+    //
+    // Staleness threshold for pending dispatches: claim_expiry,
+    // the same budget the builder already validates must exceed
+    // the retry horizon. In-progress dispatches stay under this
+    // threshold; only genuinely stuck markers get picked up.
+    if let (Some(store), Some(dispatcher)) = (
+        state.push_delivery_store.clone(),
+        state.push_dispatcher.clone(),
+    ) {
+        let interval = config.push_reclaim_sweep_interval;
+        let batch = config.push_reclaim_sweep_batch;
+        let pending_stale_threshold = config.push_claim_expiry;
+        let timer = service.clone();
+        service.spawn(async move {
+            let mut next = timer.now();
+            loop {
+                timer.sleep_until(next).await;
+                next = timer.after(interval);
+                let cutoff = std::time::SystemTime::now()
+                    .checked_sub(pending_stale_threshold)
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                match store.list_stale_pending_dispatches(cutoff, batch).await {
+                    Ok(rows) if !rows.is_empty() => {
+                        tracing::warn!(
+                            target: "turul_a2a::push_pending_dispatches_stale",
+                            count = rows.len(),
+                            "reclaim sweep found stale pending-dispatch \
+                             markers; re-running fan-out"
+                        );
+                        for row in rows {
+                            dispatcher.redispatch_pending(row).await;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::error!(
+                            target: "turul_a2a::push_pending_sweep_error",
+                            error = %e,
+                            "pending-dispatch sweep failed"
+                        );
+                    }
+                }
+                match store.list_reclaimable_claims(batch).await {
+                    Ok(rows) if !rows.is_empty() => {
+                        tracing::warn!(
+                            target: "turul_a2a::push_claims_reclaimed",
+                            count = rows.len(),
+                            "reclaim sweep found expired non-terminal \
+                             push claims; redispatching"
+                        );
+                        for row in rows {
+                            dispatcher.redispatch_one(row).await;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::error!(
+                            target: "turul_a2a::push_sweep_error",
+                            error = %e,
+                            "push claim sweep failed"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    // Opt-in retention-maintenance loop. Reaps expired events and
+    // tasks on a fixed cadence. Off unless `.maintenance(..)` was
+    // called on the builder. Each tick calls `cleanup_expired` and
+    // logs the deleted count; storage errors are logged and the loop
+    // continues so a transient backend failure does not kill it.
+    if let Some(interval) = config.maintenance_interval {
+        let event_store = state.event_store.clone();
+        let timer = service.clone();
+        service.spawn(async move {
+            // The first cleanup runs one full interval after startup.
+            let mut next = timer.after(interval);
+            loop {
+                timer.sleep_until(next).await;
+                next = timer.after(interval);
+                match event_store.cleanup_expired().await {
+                    Ok(deleted) => {
+                        tracing::info!(
+                            target: "turul_a2a::maintenance_cleanup",
+                            deleted,
+                            "retention maintenance reaped expired rows"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            target: "turul_a2a::maintenance_cleanup_error",
+                            error = %e,
+                            "retention maintenance cleanup failed; \
+                             will retry next tick"
+                        );
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -1007,6 +1155,9 @@ fn schemes_equivalent(
 /// A configured A2A server ready to run.
 pub struct A2aServer {
     state: AppState,
+    /// Everything the server runs in the background. `None` once a router has been made from
+    /// the server: the work then runs for as long as the runtime does.
+    scope: Option<TaskScope>,
     merged_security: SecurityContribution,
     bind_addr: SocketAddr,
 }
@@ -1020,7 +1171,7 @@ impl A2aServer {
     /// Build the axum router — useful for testing.
     /// Augments the AgentCard with merged security contributions.
     pub fn into_router(self) -> axum::Router {
-        let (state, _) = self.into_augmented_state();
+        let (state, _) = self.detached().into_augmented_state();
         build_router(state)
     }
 
@@ -1035,7 +1186,7 @@ impl A2aServer {
     /// without the auth layer and silently bypass authentication.
     #[cfg(feature = "grpc")]
     pub fn into_tonic_router(self) -> crate::grpc::LayeredGrpcRouter {
-        let (state, _) = self.into_augmented_state();
+        let (state, _) = self.detached().into_augmented_state();
         let middleware_stack = state.middleware_stack.clone();
         crate::grpc::make_grpc_router(state, middleware_stack)
     }
@@ -1051,11 +1202,18 @@ impl A2aServer {
     /// each transport its own registry and broker.
     #[cfg(feature = "grpc")]
     pub fn into_routers(self) -> (axum::Router, crate::grpc::LayeredGrpcRouter) {
-        let (state, _) = self.into_augmented_state();
+        let (state, _) = self.detached().into_augmented_state();
         let middleware_stack = state.middleware_stack.clone();
         let http = build_router(state.clone());
         let grpc = crate::grpc::make_grpc_router(state, middleware_stack);
         (http, grpc)
+    }
+
+    /// Leave the background work running after the server value is gone.
+    fn detached(mut self) -> Self {
+        // A scope cancels its tasks when dropped, so it is never dropped.
+        std::mem::forget(self.scope.take());
+        self
     }
 
     /// Produce the `AppState` that `into_router` would mount, plus a flag
@@ -1090,6 +1248,7 @@ impl A2aServer {
             // deployment.
             push_delivery_store: self.state.push_delivery_store,
             push_dispatcher: self.state.push_dispatcher,
+            service: self.state.service,
             durable_executor_queue: self.state.durable_executor_queue,
         };
 
@@ -1134,192 +1293,9 @@ impl A2aServer {
 
     /// Serve on an already-bound listener until the server exits.
     async fn serve(self, listener: tokio::net::TcpListener) -> Result<(), A2aError> {
-        // Capture substrate refs for the cross-instance cancel poller
-        // before `into_router` consumes `self`. The poller uses the same
-        // Arcs for `in_flight` and `cancellation_supervisor` as the
-        // router's AppState, so a marker write from any instance is
-        // observed here within one `cross_instance_cancel_poll_interval`.
-        let poller_registry = std::sync::Arc::clone(&self.state.in_flight);
-        let poller_supervisor = std::sync::Arc::clone(&self.state.cancellation_supervisor);
-        let poller_interval = self
-            .state
-            .runtime_config
-            .cross_instance_cancel_poll_interval;
-        let poller_abort_grace = self.state.runtime_config.cancel_abort_grace;
-        let push_delivery_store_for_sweep = self.state.push_delivery_store.clone();
-        let self_push_dispatcher_for_sweep = self.state.push_dispatcher.clone();
-        let sweep_interval_for_task = self.state.runtime_config.push_reclaim_sweep_interval;
-        let sweep_batch_for_task = self.state.runtime_config.push_reclaim_sweep_batch;
-        let push_claim_expiry_for_sweep = self.state.runtime_config.push_claim_expiry;
-        let maintenance_event_store = self.state.event_store.clone();
-        let maintenance_interval = self.state.runtime_config.maintenance_interval;
-
-        let app = self.into_router();
-
-        // Spawn the supervisor poll loop. A shutdown token lets us stop
-        // the poller when the server exits; axum::serve runs to
-        // completion, so the token is tripped only if it returns
-        // (server shutdown is driven by process exit).
-        let shutdown = turul_rt_core::CancellationToken::new();
-        let poller_shutdown = shutdown.clone();
-        let poller_handle =
-            tokio::spawn(crate::server::in_flight::run_cross_instance_cancel_poller(
-                poller_registry,
-                poller_supervisor,
-                poller_interval,
-                poller_abort_grace,
-                poller_shutdown,
-            ));
-
-        // Push-delivery reclaim loop. Two
-        // enumerations run per tick:
-        //
-        // 1. `list_stale_pending_dispatches` — events whose initial
-        //    fan-out died (e.g. persistent config-store outage)
-        //    before any claim rows were created. The dispatcher
-        //    reloads the task and re-runs the fan-out; each
-        //    per-config delivery then creates or refreshes its
-        //    claim row.
-        //
-        // 2. `list_reclaimable_claims` — claim rows that reached a
-        //    non-terminal expired state (worker exhausted its
-        //    bounded persist retry). The dispatcher re-invokes
-        //    `deliver()` which re-claims and re-POSTs.
-        //
-        // Staleness threshold for pending dispatches: claim_expiry,
-        // the same budget the builder already validates must exceed
-        // the retry horizon. In-progress dispatches stay under this
-        // threshold; only genuinely stuck markers get picked up.
-        let sweep_handle = match (
-            push_delivery_store_for_sweep,
-            self_push_dispatcher_for_sweep,
-        ) {
-            (Some(store), Some(dispatcher)) => {
-                let shutdown = shutdown.clone();
-                let interval = sweep_interval_for_task;
-                let batch = sweep_batch_for_task;
-                let pending_stale_threshold = push_claim_expiry_for_sweep;
-                Some(tokio::spawn(async move {
-                    let mut ticker = tokio::time::interval(interval);
-                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    loop {
-                        tokio::select! {
-                            _ = shutdown.cancelled() => break,
-                            _ = ticker.tick() => {
-                                let cutoff = std::time::SystemTime::now()
-                                    .checked_sub(pending_stale_threshold)
-                                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                                match store
-                                    .list_stale_pending_dispatches(cutoff, batch)
-                                    .await
-                                {
-                                    Ok(rows) if !rows.is_empty() => {
-                                        tracing::warn!(
-                                            target: "turul_a2a::push_pending_dispatches_stale",
-                                            count = rows.len(),
-                                            "reclaim sweep found stale pending-dispatch \
-                                             markers; re-running fan-out"
-                                        );
-                                        for row in rows {
-                                            dispatcher.redispatch_pending(row).await;
-                                        }
-                                    }
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        tracing::error!(
-                                            target: "turul_a2a::push_pending_sweep_error",
-                                            error = %e,
-                                            "pending-dispatch sweep failed"
-                                        );
-                                    }
-                                }
-                                match store.list_reclaimable_claims(batch).await {
-                                    Ok(rows) if !rows.is_empty() => {
-                                        tracing::warn!(
-                                            target: "turul_a2a::push_claims_reclaimed",
-                                            count = rows.len(),
-                                            "reclaim sweep found expired non-terminal \
-                                             push claims; redispatching"
-                                        );
-                                        for row in rows {
-                                            dispatcher.redispatch_one(row).await;
-                                        }
-                                    }
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        tracing::error!(
-                                            target: "turul_a2a::push_sweep_error",
-                                            error = %e,
-                                            "push claim sweep failed"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }))
-            }
-            _ => None,
-        };
-
-        // Opt-in retention-maintenance loop. Reaps expired events and
-        // tasks on a fixed cadence. Off unless `.maintenance(..)` was
-        // called on the builder. Each tick calls `cleanup_expired` and
-        // logs the deleted count; storage errors are logged and the loop
-        // continues so a transient backend failure does not kill it.
-        let maintenance_handle = match maintenance_interval {
-            Some(interval) => {
-                let shutdown = shutdown.clone();
-                let event_store = maintenance_event_store;
-                Some(tokio::spawn(async move {
-                    let mut ticker = tokio::time::interval(interval);
-                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    // First immediate tick fires at spawn; skip it so the
-                    // first cleanup runs one full interval after startup.
-                    ticker.tick().await;
-                    loop {
-                        tokio::select! {
-                            _ = shutdown.cancelled() => break,
-                            _ = ticker.tick() => {
-                                match event_store.cleanup_expired().await {
-                                    Ok(deleted) => {
-                                        tracing::info!(
-                                            target: "turul_a2a::maintenance_cleanup",
-                                            deleted,
-                                            "retention maintenance reaped expired rows"
-                                        );
-                                    }
-                                    Err(e) => {
-                                        tracing::error!(
-                                            target: "turul_a2a::maintenance_cleanup_error",
-                                            error = %e,
-                                            "retention maintenance cleanup failed; \
-                                             will retry next tick"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }))
-            }
-            None => None,
-        };
-
-        let serve_result = axum::serve(listener, app).await;
-
-        // Gracefully stop background loops — relevant if axum::serve ever returns.
-        shutdown.cancel();
-        let _ = poller_handle.await;
-        if let Some(h) = sweep_handle {
-            let _ = h.await;
-        }
-        if let Some(h) = maintenance_handle {
-            let _ = h.await;
-        }
-
-        serve_result.map_err(|e| A2aError::Internal(format!("Server error: {e}")))?;
-        Ok(())
+        axum::serve(listener, self.into_router())
+            .await
+            .map_err(|e| A2aError::Internal(format!("Server error: {e}")))
     }
 }
 
@@ -1402,14 +1378,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn builder_requires_executor() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_requires_executor() {
         let result = A2aServer::builder().build();
         assert!(result.is_err());
     }
 
-    #[test]
-    fn builder_with_executor_defaults_storage() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_with_executor_defaults_storage() {
         let server = A2aServer::builder()
             .executor(DummyExecutor)
             .build()
@@ -1417,8 +1393,8 @@ mod tests {
         let _ = server.into_router();
     }
 
-    #[test]
-    fn builder_with_explicit_storage() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_with_explicit_storage() {
         // `.storage()` alone wires storage traits only. No push delivery
         // is implied — matches the common non-push-consumer deployment.
         let storage = InMemoryA2aStorage::new();
@@ -1468,8 +1444,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mixed_backend_rejected_at_build() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn mixed_backend_rejected_at_build() {
         // Task + push = in-memory, event = fake-backend → should fail
         let result = A2aServer::builder()
             .executor(DummyExecutor)
@@ -1526,8 +1502,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mixed_atomic_backend_rejected_at_build() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn mixed_atomic_backend_rejected_at_build() {
         // Task + push + event = in-memory, atomic = fake-atomic → should fail
         let result = A2aServer::builder()
             .executor(DummyExecutor)
@@ -1546,8 +1522,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn same_backend_accepted() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn same_backend_accepted() {
         // All four from the same InMemoryA2aStorage — should succeed
         let storage = InMemoryA2aStorage::new();
         let result = A2aServer::builder()
@@ -1561,8 +1537,8 @@ mod tests {
         assert!(result.is_ok(), "Same backend should be accepted");
     }
 
-    #[test]
-    fn unified_storage_accepted() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn unified_storage_accepted() {
         // Single .storage() call — the preferred path. No push-delivery
         // wiring implied.
         let result = A2aServer::builder()
@@ -1573,8 +1549,8 @@ mod tests {
         assert!(result.is_ok(), "Unified .storage() should be accepted");
     }
 
-    #[test]
-    fn runtime_config_setters_survive_build() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn runtime_config_setters_survive_build() {
         // Invariant: builder setters for runtime-config knobs must propagate
         // into the built server's AppState so that handlers can read
         // them via `state.runtime_config`. This test exists to prevent the
@@ -1628,8 +1604,8 @@ mod tests {
         assert!(cfg.allow_insecure_push_urls);
     }
 
-    #[test]
-    fn runtime_config_defaults_reach_built_server() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn runtime_config_defaults_reach_built_server() {
         // Second half of the contract: when no setters are called, the
         // documented defaults land in AppState.
         let server = A2aServer::builder()
@@ -1651,8 +1627,8 @@ mod tests {
     // Push delivery store wiring
     // -----------------------------------------------------------------
 
-    #[test]
-    fn unified_storage_does_not_auto_wire_push_delivery_store() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn unified_storage_does_not_auto_wire_push_delivery_store() {
         // `.storage()` wires storage traits only.
         // Implementing the push-delivery trait is not intent to deliver —
         // a non-push deployment must be able to pass any all-in-one
@@ -1672,8 +1648,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn default_storage_leaves_push_delivery_store_unset() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn default_storage_leaves_push_delivery_store_unset() {
         // When no storage is passed at all, push delivery is opt-in —
         // push-config CRUD must still work but no worker gets spawned.
         let server = A2aServer::builder()
@@ -1686,8 +1662,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn explicit_push_delivery_store_setter() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn explicit_push_delivery_store_setter() {
         // The individual setter exists for mixed-backend tests. It should
         // also satisfy the same-backend check when paired with matching
         // storage.
@@ -1711,8 +1687,8 @@ mod tests {
     // and the builder rejects inconsistent configurations on both axes.
     // -----------------------------------------------------------------
 
-    #[test]
-    fn builder_rejects_push_consumer_without_dispatch_enabled() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_rejects_push_consumer_without_dispatch_enabled() {
         // `push_delivery_store` wired + atomic store's
         // `push_dispatch_enabled=false` ⇒ consumer would never receive
         // durable markers. Build must fail and cite `with_push_dispatch_enabled`.
@@ -1738,8 +1714,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn builder_rejects_push_dispatch_without_consumer() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_rejects_push_dispatch_without_consumer() {
         // `push_dispatch_enabled=true` + no `push_delivery_store` ⇒
         // markers would accumulate with no reader. Build must fail and
         // mention the no-consumer rationale.
@@ -1763,8 +1739,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn builder_accepts_push_fully_wired() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_accepts_push_fully_wired() {
         // Positive case: storage opted in via `with_push_dispatch_enabled(true)`
         // AND delivery store explicitly wired via `.push_delivery_store(...)`.
         let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
@@ -1776,8 +1752,8 @@ mod tests {
         assert!(res.is_ok(), "push fully wired must build: {:?}", res.err());
     }
 
-    #[test]
-    fn builder_accepts_non_push_deployment() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn builder_accepts_non_push_deployment() {
         // Positive case: both flag off and no delivery store.
         let storage = InMemoryA2aStorage::new(); // flag defaults to false
         let res = A2aServer::builder()
@@ -1795,8 +1771,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn retry_horizon_violation_rejected() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn retry_horizon_violation_rejected() {
         // push_claim_expiry <= max_attempts * backoff_cap must fail fast
         //. The in-memory delivery store is required to
         // trigger the check — so push must be explicitly wired.
@@ -1853,8 +1829,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn push_delivery_store_survives_security_augmentation() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn push_delivery_store_survives_security_augmentation() {
         // Regression: `into_router`'s rebuilt AppState used to hard-code
         // push_delivery_store: None, silently disabling push delivery on
         // every auth-gated deployment. The augmented state must carry the
@@ -1881,8 +1857,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn push_delivery_store_passthrough_without_security() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn push_delivery_store_passthrough_without_security() {
         // With no contributing middleware, `into_augmented_state` returns
         // the original state unchanged — the store must still be present.
         let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
@@ -1897,8 +1873,8 @@ mod tests {
         assert!(state.push_delivery_store.is_some());
     }
 
-    #[test]
-    fn retry_horizon_satisfied_accepted() {
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn retry_horizon_satisfied_accepted() {
         // push_claim_expiry > max_attempts * backoff_cap succeeds.
         let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
         let server = A2aServer::builder()

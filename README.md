@@ -37,7 +37,8 @@ turul-a2a-client = "0.3"
 tokio = { version = "1", features = ["full"] }
 ```
 
-The client also needs `turul-http` (feature `hyper`) and `turul-rt`, and runs inside a `turul-rt` runtime; see the
+The server and the client run inside a `turul-rt` runtime: add `turul-rt` with its `tokio` feature. The client also
+needs `turul-http` (feature `hyper`); see the
 [client README](crates/turul-a2a-client/README.md).
 
 ```bash
@@ -73,7 +74,7 @@ impl AgentExecutor for MyAgent {
     }
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     A2aServer::builder().executor(MyAgent).bind(([0, 0, 0, 0], 3000)).build()?.run().await?;
     Ok(())

@@ -24,14 +24,14 @@ use std::time::Duration;
 use turul_a2a_types::{Message, Part, Role, TaskState, TaskStatus};
 
 use crate::router::{AppState, commit_framework_terminal};
+use crate::server::Service;
 use crate::server::in_flight::InFlightRegistry;
 use crate::storage::{A2aCancellationSupervisor, A2aStorageError, SupervisedTask};
 
 const LEASE_LOST_REASON: &str =
     "task failed: the server running its executor stopped renewing the executor's lease";
 
-/// Start the loops the runtime configuration enables. Must be called
-/// from within a tokio runtime.
+/// Start the loops the runtime configuration enables.
 pub(crate) fn spawn_loops(state: &AppState) {
     let config = &state.runtime_config;
     if config.executor_lease_ttl.is_none()
@@ -48,8 +48,13 @@ pub(crate) fn spawn_loops(state: &AppState) {
     };
 
     if let Some(ttl) = config.executor_lease_ttl {
-        tokio::spawn(renew_loop(registry.clone(), supervisor.clone(), ttl));
-        tokio::spawn(reap_loop(
+        state.service.spawn(renew_loop(
+            state.service.clone(),
+            registry.clone(),
+            supervisor.clone(),
+            ttl,
+        ));
+        state.service.spawn(reap_loop(
             registry.clone(),
             supervisor,
             committer.clone(),
@@ -57,10 +62,12 @@ pub(crate) fn spawn_loops(state: &AppState) {
         ));
     }
     if let Some(timeout) = config.idle_task_timeout {
-        tokio::spawn(idle_loop(registry.clone(), committer.clone(), timeout));
+        state
+            .service
+            .spawn(idle_loop(registry.clone(), committer.clone(), timeout));
     }
     if let Some(timeout) = config.executor_stall_timeout {
-        tokio::spawn(stall_loop(
+        state.service.spawn(stall_loop(
             registry,
             committer,
             timeout,
@@ -83,6 +90,7 @@ fn now_micros() -> i64 {
 }
 
 async fn renew_loop(
+    service: Service,
     registry: Weak<InFlightRegistry>,
     supervisor: Arc<dyn A2aCancellationSupervisor>,
     ttl: Duration,
@@ -90,10 +98,13 @@ async fn renew_loop(
     // Fixed-rate ticks: the period must not stretch by the duration of a
     // renewal pass, or a slow store lets live leases lapse.
     let period = ttl / 3;
-    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next = service.now() + period;
     loop {
-        ticker.tick().await;
+        service.sleep_until(next).await;
+        let now = service.now();
+        while next <= now {
+            next += period;
+        }
         let Some(groups) = registry.upgrade().map(|r| r.snapshot_by_tenant()) else {
             return;
         };
@@ -128,7 +139,7 @@ async fn reap_loop(
             return;
         }
         reap_once(supervisor.as_ref(), &committer).await;
-        tokio::time::sleep(ttl).await;
+        committer.service.sleep(ttl).await;
     }
 }
 
@@ -204,7 +215,7 @@ async fn stall_loop(
     abort_grace: Duration,
 ) {
     loop {
-        tokio::time::sleep(timeout / 4).await;
+        committer.service.sleep(timeout / 4).await;
         let Some(handles) = registry.upgrade().map(|r| r.snapshot_handles()) else {
             return;
         };
@@ -277,7 +288,7 @@ async fn idle_loop(registry: Weak<InFlightRegistry>, committer: AppState, timeou
         };
         let _ = cancel_idle_tasks(&committer, Some(&live), timeout).await;
         drop(live);
-        tokio::time::sleep(timeout / 4).await;
+        committer.service.sleep(timeout / 4).await;
     }
 }
 

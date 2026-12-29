@@ -289,8 +289,8 @@ impl A2aCancellationSupervisor for FakeBackend {
 
 /// Unified `.storage()` with InMemoryA2aStorage — fully wires the
 /// cancellation supervisor from the same backend. Builds cleanly.
-#[test]
-fn storage_bundle_requires_cancellation_supervisor_trait_bound() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn storage_bundle_requires_cancellation_supervisor_trait_bound() {
     // Compile-time check: .storage() accepts InMemoryA2aStorage which now
     // implements A2aCancellationSupervisor. If the trait bound on
     // `.storage()` were relaxed, a backend lacking the supervisor would
@@ -305,8 +305,8 @@ fn storage_bundle_requires_cancellation_supervisor_trait_bound() {
 
 /// Omitting `cancellation_supervisor` while still supplying all other
 /// stores individually MUST fail at build(). No silent in-memory fallback.
-#[test]
-fn build_rejects_missing_cancellation_supervisor() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn build_rejects_missing_cancellation_supervisor() {
     let storage = InMemoryA2aStorage::new();
     let result = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
@@ -333,8 +333,8 @@ fn build_rejects_missing_cancellation_supervisor() {
 /// Mismatched backend on cancellation_supervisor MUST be rejected at
 /// build() with a message mentioning the mismatch. Prevents the
 /// "DynamoDB marker write, in-memory supervisor read" silent failure mode.
-#[test]
-fn build_rejects_cancellation_supervisor_backend_mismatch() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn build_rejects_cancellation_supervisor_backend_mismatch() {
     let storage = InMemoryA2aStorage::new();
     let wrong_supervisor = FakeBackend;
     let result = LambdaA2aHandler::builder()
@@ -376,8 +376,8 @@ fn build_rejects_cancellation_supervisor_backend_mismatch() {
 /// Together those give end-to-end proof that the Arc reaches the
 /// router's handler state; this test is the compile-time + build-time
 /// slice for the Lambda builder's setter surface.
-#[test]
-fn build_succeeds_with_explicit_cancellation_supervisor_same_backend() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn build_succeeds_with_explicit_cancellation_supervisor_same_backend() {
     let storage = InMemoryA2aStorage::new();
     let result = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
@@ -398,8 +398,8 @@ fn build_succeeds_with_explicit_cancellation_supervisor_same_backend() {
 // Lambda builder mirror of main-server push-dispatch consistency.
 // ---------------------------------------------------------------------
 
-#[test]
-fn lambda_builder_rejects_push_consumer_without_dispatch_enabled() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn lambda_builder_rejects_push_consumer_without_dispatch_enabled() {
     // push_delivery_store wired + atomic_store.push_dispatch_enabled() = false
     // ⇒ build error with the pinned main-server wording.
     let storage = InMemoryA2aStorage::new(); // flag defaults to false
@@ -424,8 +424,8 @@ fn lambda_builder_rejects_push_consumer_without_dispatch_enabled() {
     );
 }
 
-#[test]
-fn lambda_builder_rejects_push_dispatch_without_consumer() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn lambda_builder_rejects_push_dispatch_without_consumer() {
     // push_dispatch_enabled=true + no push_delivery_store ⇒ build error.
     let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
     let result = LambdaA2aHandler::builder()
@@ -447,8 +447,8 @@ fn lambda_builder_rejects_push_dispatch_without_consumer() {
     );
 }
 
-#[test]
-fn lambda_builder_accepts_push_fully_wired() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn lambda_builder_accepts_push_fully_wired() {
     // `.storage()` wires storage traits only; push
     // delivery is an explicit opt-in via `.push_delivery_store()`. The
     // storage instance itself must also opt in via
@@ -466,8 +466,8 @@ fn lambda_builder_accepts_push_fully_wired() {
     );
 }
 
-#[test]
-fn lambda_builder_accepts_non_push_deployment() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn lambda_builder_accepts_non_push_deployment() {
     let storage = InMemoryA2aStorage::new(); // flag defaults to false
     let result = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
@@ -484,8 +484,8 @@ fn lambda_builder_accepts_non_push_deployment() {
     );
 }
 
-#[test]
-fn lambda_builder_clears_lease_and_stall_and_keeps_idle_timeout() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn lambda_builder_clears_lease_and_stall_and_keeps_idle_timeout() {
     use std::time::Duration;
     use turul_a2a::server::RuntimeConfig;
 
@@ -514,8 +514,8 @@ fn lambda_builder_clears_lease_and_stall_and_keeps_idle_timeout() {
     );
 }
 
-#[test]
-fn lambda_builder_rejects_zero_idle_task_timeout() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn lambda_builder_rejects_zero_idle_task_timeout() {
     let mut cfg = turul_a2a::server::RuntimeConfig::default();
     cfg.idle_task_timeout = Some(std::time::Duration::ZERO);
     let err = LambdaA2aHandler::builder()
@@ -607,8 +607,8 @@ async fn strip_path_prefix_passes_through_root_routed_request() {
 
 /// Invalid prefix shapes are rejected at build time with a message that
 /// names the builder method — no silent acceptance.
-#[test]
-fn strip_path_prefix_rejects_missing_leading_slash() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn strip_path_prefix_rejects_missing_leading_slash() {
     let result = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
         .storage(InMemoryA2aStorage::new())
@@ -628,8 +628,8 @@ fn strip_path_prefix_rejects_missing_leading_slash() {
     );
 }
 
-#[test]
-fn strip_path_prefix_rejects_trailing_slash() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn strip_path_prefix_rejects_trailing_slash() {
     let result = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
         .storage(InMemoryA2aStorage::new())
@@ -649,8 +649,8 @@ fn strip_path_prefix_rejects_trailing_slash() {
     );
 }
 
-#[test]
-fn strip_path_prefix_treats_slash_as_noop() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn strip_path_prefix_treats_slash_as_noop() {
     let handler = LambdaA2aHandler::builder()
         .executor(DummyExecutor)
         .storage(InMemoryA2aStorage::new())
@@ -804,8 +804,8 @@ async fn build_enables_return_immediately_with_durable_executor() {
 }
 
 #[cfg(feature = "sqs")]
-#[test]
-fn with_sqs_return_immediately_enables_the_capability() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn with_sqs_return_immediately_enables_the_capability() {
     // Building an SQS client makes no network call.
     let config = aws_sdk_sqs::Config::builder()
         .region(aws_sdk_sqs::config::Region::new("us-east-1"))
