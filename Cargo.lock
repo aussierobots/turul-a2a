@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "a2a-bench-server"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "turul-a2a",
+ "turul-a2a-proto",
+ "turul-a2a-types",
+ "turul-rt",
+]
+
+[[package]]
 name = "agent-role-critic-agent"
 version = "0.3.0"
 dependencies = [

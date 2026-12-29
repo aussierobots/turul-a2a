@@ -64,6 +64,7 @@ cargo lambda watch -p lambda-agent         # Lambda agent via cargo-lambda
 
 - Commit messages: succinct, no Co-Authored-By attribution
 - Do not push unless explicitly asked
+- Two long-lived branches: `main` and the branch of the release in progress (`feat/0.3.0`), with one draft PR for it. Commit development work to that branch in meaningful increments; never stack branches or PRs on one another
 - Version bumps follow SemVer per the user's global versioning rule (patch = compatible runtime, minor = contract change, major = breaking architecture). See `CHANGELOG.md` for per-release classification.
 
 ## CHANGELOG.md style
