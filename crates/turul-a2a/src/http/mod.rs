@@ -167,7 +167,7 @@ impl Inner {
                 // A send that has begun to write finishes even if the client goes away.
                 let service = state.service.clone();
                 service
-                    .spawn(call.run(state))
+                    .run_send(call.run(state))
                     .await
                     .unwrap_or_else(send_failed)
             }
@@ -179,10 +179,11 @@ impl Inner {
                 let (identity, headers) = (caller.identity, parts.headers);
                 let body = body.unwrap_or_default();
                 let request = body.clone();
-                let answer = service.spawn(async move {
-                    crate::jsonrpc::dispatch_request(state, &identity, &headers, body, &cx).await
-                });
-                answer
+                service
+                    .run_send(async move {
+                        crate::jsonrpc::dispatch_request(state, &identity, &headers, body, &cx)
+                            .await
+                    })
                     .await
                     .unwrap_or_else(|error| crate::jsonrpc::send_failed(&request, error))
             }

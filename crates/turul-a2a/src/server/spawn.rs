@@ -550,7 +550,7 @@ pub(crate) async fn commit_post_execute(
     }
 }
 
-fn agent_text(text: &str) -> Message {
+pub(crate) fn agent_text(text: &str) -> Message {
     Message::new(
         uuid::Uuid::now_v7().to_string(),
         turul_a2a_types::Role::Agent,

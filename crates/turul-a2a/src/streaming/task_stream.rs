@@ -66,6 +66,7 @@ pub(crate) fn task_event_stream(
     let (tx, rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
 
     let timer = service.clone();
+    let closing = service.closing().clone();
     service.spawn(async move {
         let closes = snapshot
             .status()
@@ -108,6 +109,8 @@ pub(crate) fn task_event_stream(
                     }
                 }
                 _ = timer.sleep(STORE_POLL_INTERVAL) => {}
+                // The client subscribes again elsewhere and gets a fresh snapshot.
+                _ = closing.cancelled() => return,
             }
         }
     });

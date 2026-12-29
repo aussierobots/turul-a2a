@@ -96,16 +96,18 @@ A class only separates work when the backend has workers for it. The native back
 
 `shutdown` runs in this order, with a default grace of 30 s (`A2aServerBuilder::shutdown_grace`):
 
-1. Close admission. A send takes an admission guard before its first write and holds it until its executor is registered or its job is queued. After closing, a send gets no guard, writes nothing and is refused: HTTP 503, JSON-RPC -32603, gRPC UNAVAILABLE. At the same moment call turul-http's `Server::shutdown`, which runs alongside steps 2 to 5: it stops accepting, closes idle connections and lets requests in flight finish. A later send on an idle connection to our own listener therefore meets a closed connection; the 503 is for requests already being read and for applications that host the handler. End subscriber streams cleanly on every transport, and report `NOT_SERVING` from gRPC health. A client subscribes again elsewhere and gets a fresh snapshot.
+1. Close admission. A send takes an admission guard before its first write and holds it until its executor is registered or its job is queued. After closing, a send gets no guard, writes nothing and is refused: HTTP 503, JSON-RPC -32603, gRPC UNAVAILABLE. At the same moment call turul-http's `Server::shutdown`, which runs alongside steps 2 to 5: it stops accepting, closes idle connections and lets requests in flight finish. A later send on an idle connection to our own listener therefore meets a closed connection; the 503 is for requests already being read and for applications that host the handler. End subscriber streams cleanly on every transport. A client subscribes again elsewhere and gets a fresh snapshot.
 2. Wait for the admitted sends, then for the executors in flight, up to the grace.
 3. Trip the token of each executor still running and wait `timeout_abort_grace`. One that honours the token commits its own terminal, normally CANCELED. Abort the rest and await their `JoinHandle`s for up to 1 s: an abort takes effect only when the executor next yields, and until then it can still write. An admitted send that registers its executor after the grace has ended gets the same treatment, so step 6 waits until no admission guard is held.
 4. Commit FAILED ("server shut down") through `commit_framework_terminal` for each aborted executor whose task is neither terminal nor waiting on the client. This includes an executor that did not yield within that second; the store refuses its later writes because the task is terminal. A `spawn_blocking` job that has started runs on regardless.
 5. Wait for the HTTP server to finish writing the answers in flight. It cancels its connections when its own grace ends, so step 1 gives it the shutdown grace plus `timeout_abort_grace` plus 5 s for the aborts, commits and answers.
 6. Stop the background loops, then cancel the server's scope. Not before: a task spawned on a cancelled scope never runs, and the commits above run on this scope.
 
+Steps 3 and 4, and the wait for sends still answering, together have `timeout_abort_grace` plus 6 s. A send or a store that does not finish in that time is abandoned and logged, so `shutdown` always returns.
+
 Admission is a gate for shutdown, not a load limit.
 
-An application that serves `grpc_router` shuts its tonic server down itself, after `shutdown` returns. A push delivery cut off here leaves its pending marker, and the reclaim sweep of the next instance picks it up. Dropping the server without `shutdown` aborts its executors and commits nothing.
+An application that serves `grpc_router` shuts its tonic server down itself, after `shutdown` returns. The same holds for a gRPC health service, which the application adds and so reports itself. An application that hosts the handler has no step 5 of ours: `shutdown` instead waits for the sends still running to answer, before it cancels the scope. A push delivery cut off here leaves its pending marker, and the reclaim sweep of the next instance picks it up. Dropping the server without `shutdown` aborts its executors and commits nothing.
 
 ### 8. Push delivery keeps its address check
 

@@ -236,10 +236,12 @@ pub(crate) async fn send_stream(
     let service = state.service.clone();
     let (tenant, owner) = (tenant.to_string(), owner.to_string());
     let extensions = activated_extensions.clone();
-    let send = service.spawn(async move {
-        open_send_stream(state, &tenant, &owner, claims, &extensions, body).await
-    });
-    send.await.map_err(send_task_failed)?
+    service
+        .run_send(async move {
+            open_send_stream(state, &tenant, &owner, claims, &extensions, body).await
+        })
+        .await
+        .map_err(send_task_failed)?
 }
 
 /// A send that panicked. The panic message stays in the log: it can carry internal data.
@@ -368,6 +370,7 @@ pub(crate) async fn open_send_stream(
         &activated_extensions,
     )
     .await?;
+    let admitted = state.service.admission().enter()?;
     start_task_turn(&state, tenant, owner, &target, &message).await?;
     if let Some(cfg) = inline_push_config {
         register_inline_push_config(&state, tenant, owner, &target, cfg).await?;
@@ -418,6 +421,7 @@ pub(crate) async fn open_send_stream(
             .executor_lease_ttl
             .map(|_| state.cancellation_supervisor.clone()),
     )?;
+    drop(admitted);
 
     Ok(task_event_stream(
         &state.service,
@@ -1107,6 +1111,7 @@ pub async fn core_send_message(
             None
         };
 
+    let admitted = state.service.admission().enter()?;
     start_task_turn(&state, tenant, owner, &target, &message).await?;
 
     if let Some(cfg) = inline_push_config {
@@ -1181,6 +1186,8 @@ pub async fn core_send_message(
             .executor_lease_ttl
             .map(|_| state.cancellation_supervisor.clone()),
     )?;
+    // The executor is registered: shutdown now sees it there.
+    drop(admitted);
 
     if return_immediately {
         // Non-blocking send (A2A spec §3.2.2, proto

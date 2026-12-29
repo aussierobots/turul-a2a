@@ -475,3 +475,4 @@ Taken together: panicked supervisors do not leak registry entries, do not leave 
 - 2026-10-25 — Abort deadline split from the handler wait: `cancel_abort_grace` (default 5s) sets when a cancelled executor is aborted, on both the handler and the cross-instance poller paths; `cancel_handler_grace` is only the handler's wait (§2, §3, §9; test #22). §5 and §10 point to ADR-029's executor lease, which replaces ADR-028's startup reconciliation; the supervisor trait loses `supervisor_list_executor_held_tasks` and gains the two lease methods.
 - 2026-10-25 — Trait listing gains `supervisor_list_idle_client_held_tasks` (ADR-026 §2a); the listing row type is renamed `SupervisedTask`.
 - 2026-12-29 — §3: the sentinel aborts the executor by cancelling its task scope (ADR-034).
+- 2026-12-29 — Graceful shutdown (ADR-034) is a further framework terminal: FAILED "server shut down", for an executor it had to stop whose task is neither terminal nor waiting on the client.

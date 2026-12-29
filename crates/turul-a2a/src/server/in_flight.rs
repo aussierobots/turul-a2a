@@ -330,6 +330,16 @@ impl InFlightRegistry {
         }
     }
 
+    /// Every registered executor.
+    pub(crate) fn entries(&self) -> Vec<(InFlightKey, Arc<InFlightHandle>)> {
+        self.map
+            .read()
+            .expect("InFlightRegistry RwLock poisoned")
+            .iter()
+            .map(|(key, handle)| (key.clone(), Arc::clone(handle)))
+            .collect()
+    }
+
     /// Get a cloned Arc to the handle, if present.
     pub fn get(&self, key: &InFlightKey) -> Option<Arc<InFlightHandle>> {
         self.map

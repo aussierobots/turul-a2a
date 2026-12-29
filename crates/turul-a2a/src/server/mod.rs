@@ -6,6 +6,7 @@ pub mod liveness;
 pub use liveness::IdleSweep;
 pub mod obs;
 mod service;
+mod shutdown;
 pub mod spawn;
 pub use service::Service;
 
@@ -227,6 +228,7 @@ pub struct A2aServerBuilder {
     routes: Vec<(String, Arc<dyn Handler>)>,
     max_request_bytes: usize,
     http_config: Option<turul_http::hyper::Config>,
+    shutdown_grace: Duration,
 }
 
 impl A2aServerBuilder {
@@ -247,6 +249,7 @@ impl A2aServerBuilder {
             routes: Vec::new(),
             max_request_bytes: crate::http::DEFAULT_MAX_REQUEST_BYTES,
             http_config: None,
+            shutdown_grace: Duration::from_secs(30),
         }
     }
 
@@ -267,6 +270,13 @@ impl A2aServerBuilder {
     /// Settings of the HTTP server that [`A2aServer::serve`] and [`A2aServer::run`] start.
     pub fn http_config(mut self, config: turul_http::hyper::Config) -> Self {
         self.http_config = Some(config);
+        self
+    }
+
+    /// How long [`RunningA2aServer::shutdown`] lets sends and executors finish before it
+    /// cancels them. 30 seconds unless set.
+    pub fn shutdown_grace(mut self, grace: Duration) -> Self {
+        self.shutdown_grace = grace;
         self
     }
 
@@ -905,6 +915,7 @@ impl A2aServerBuilder {
             routes: self.routes,
             max_request_bytes: self.max_request_bytes,
             http_config,
+            shutdown_grace: self.shutdown_grace,
         })
     }
 }
@@ -1217,6 +1228,7 @@ pub struct A2aServer {
     routes: Vec<(String, Arc<dyn Handler>)>,
     max_request_bytes: usize,
     http_config: turul_http::hyper::Config,
+    shutdown_grace: Duration,
     merged_security: SecurityContribution,
     bind_addr: SocketAddr,
 }
@@ -1260,13 +1272,32 @@ impl A2aServer {
     ///
     /// Returns `A2aError::Internal` when the HTTP server cannot start.
     pub fn serve(self, acceptor: impl Acceptor) -> Result<RunningA2aServer, A2aError> {
+        let state = self.state.clone();
+        let scope = Arc::clone(&self.scope);
+        let shutdown_grace = self.shutdown_grace;
         let server = turul_http::hyper::Server::builder()
             .listener(acceptor)
             .handler(self.handler())
             .config(self.http_config)
             .build()
             .map_err(|e| A2aError::Internal(format!("Failed to start serving: {e}")))?;
-        Ok(RunningA2aServer { server })
+        Ok(RunningA2aServer {
+            server,
+            state,
+            scope,
+            shutdown_grace,
+        })
+    }
+
+    /// Stop a server whose [`handler`](Self::handler) an application hosts. New messages are
+    /// refused and open streams end at once. Sends and executors then have `grace` to
+    /// finish; what remains is cancelled, then aborted, and its task is failed. The
+    /// background work stops last. A tonic server built on [`Self::grpc_router`] is the
+    /// application's to stop, after this returns.
+    pub async fn shutdown(self, grace: Duration) {
+        self.state.service.close();
+        crate::server::shutdown::drain(&self.state, grace).await;
+        self.scope.cancel();
     }
 
     /// A copy of the state with the middleware's security contributions on the agent card,
@@ -1349,9 +1380,29 @@ impl BoundA2aServer {
 /// A server that is serving. Dropping it stops it at once.
 pub struct RunningA2aServer {
     server: turul_http::hyper::Server,
+    state: AppState,
+    scope: Arc<TaskScope>,
+    shutdown_grace: Duration,
 }
 
 impl RunningA2aServer {
+    /// Stop without leaving tasks behind: as [`A2aServer::shutdown`] with the builder's
+    /// `shutdown_grace`, and the listener closes while that runs. Dropping the server
+    /// instead aborts its executors and commits nothing.
+    pub async fn shutdown(self) {
+        self.state.service.close();
+        // Long enough for the aborts, the commits and the answers that carry them.
+        let answers = self
+            .shutdown_grace
+            .saturating_add(crate::server::shutdown::overtime(&self.state));
+        let http = self.state.service.spawn(self.server.shutdown(answers));
+        crate::server::shutdown::drain(&self.state, self.shutdown_grace).await;
+        if let Err(error) = http.await {
+            tracing::error!(%error, "the HTTP server did not shut down cleanly");
+        }
+        self.scope.cancel();
+    }
+
     /// The address being served.
     pub fn local_addr(&self) -> SocketAddr {
         self.server.local_addr()

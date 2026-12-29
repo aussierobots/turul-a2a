@@ -82,6 +82,10 @@ pub enum A2aError {
     #[error("Internal error: {0}")]
     /// An unexpected server-side failure, such as a storage error with no protocol mapping; the string is returned as the error message.
     Internal(String),
+
+    #[error("Server is shutting down")]
+    /// The server has stopped taking new messages. Send to another instance.
+    ShuttingDown,
 }
 
 impl A2aError {
@@ -99,6 +103,7 @@ impl A2aError {
             Self::VersionNotSupported { .. } => errors::HTTP_VERSION_NOT_SUPPORTED,
             Self::InvalidRequest { .. } => 400,
             Self::Internal(_) => 500,
+            Self::ShuttingDown => 503,
         }
     }
 
@@ -118,7 +123,7 @@ impl A2aError {
             Self::ExtensionSupportRequired { .. } => errors::JSONRPC_EXTENSION_SUPPORT_REQUIRED,
             Self::VersionNotSupported { .. } => errors::JSONRPC_VERSION_NOT_SUPPORTED,
             Self::InvalidRequest { .. } => -32602, // Invalid params
-            Self::Internal(_) => errors::JSONRPC_INTERNAL_ERROR,
+            Self::Internal(_) | Self::ShuttingDown => errors::JSONRPC_INTERNAL_ERROR,
         }
     }
 
@@ -161,6 +166,7 @@ impl A2aError {
             Self::VersionNotSupported { .. } => errors::GRPC_VERSION_NOT_SUPPORTED,
             Self::InvalidRequest { .. } => "INVALID_ARGUMENT",
             Self::Internal(_) => "INTERNAL",
+            Self::ShuttingDown => "UNAVAILABLE",
         }
     }
 
@@ -405,6 +411,12 @@ mod tests {
         assert_eq!(internal.jsonrpc_code(), -32603);
         assert_eq!(internal.grpc_status(), "INTERNAL");
         assert!(internal.error_info().is_none());
+
+        let shutting_down = A2aError::ShuttingDown;
+        assert_eq!(shutting_down.http_status(), 503);
+        assert_eq!(shutting_down.jsonrpc_code(), -32603);
+        assert_eq!(shutting_down.grpc_status(), "UNAVAILABLE");
+        assert!(shutting_down.error_info().is_none());
     }
 
     #[test]

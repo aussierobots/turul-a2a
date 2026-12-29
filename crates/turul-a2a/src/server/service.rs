@@ -2,7 +2,12 @@
 
 use std::future::Future;
 
-use turul_rt_core::{Duration, Instant, JoinHandle, RuntimeHandle, ScopeHandle, Sleep, TaskScope};
+use turul_rt_core::{
+    CancellationToken, Duration, Instant, JoinError, JoinHandle, RuntimeHandle, ScopeHandle, Sleep,
+    TaskScope,
+};
+
+use super::shutdown::Admission;
 
 /// The runtime and task scope that executors, commits and background loops run on.
 ///
@@ -12,6 +17,10 @@ use turul_rt_core::{Duration, Instant, JoinHandle, RuntimeHandle, ScopeHandle, S
 pub struct Service {
     runtime: RuntimeHandle,
     scope: ScopeHandle,
+    admission: Admission,
+    /// Counts the sends still running, so that shutdown lets them answer.
+    answering: Admission,
+    closing: CancellationToken,
 }
 
 impl Service {
@@ -22,6 +31,9 @@ impl Service {
         let service = Self {
             scope: scope.handle(),
             runtime,
+            admission: Admission::default(),
+            answering: Admission::default(),
+            closing: CancellationToken::new(),
         };
         (scope, service)
     }
@@ -32,6 +44,44 @@ impl Service {
         F::Output: Send + 'static,
     {
         self.scope.spawn(future)
+    }
+
+    /// Run a send so that it does not depend on its caller staying connected. Once shutdown
+    /// has begun it runs on the caller, where it is refused before writing anything.
+    pub(crate) async fn run_send<F>(&self, send: F) -> Result<F::Output, JoinError>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        match self.answering.enter() {
+            Ok(answering) if !self.admission.is_closed() => {
+                self.spawn(async move {
+                    let _answering = answering;
+                    send.await
+                })
+                .await
+            }
+            _ => Ok(send.await),
+        }
+    }
+
+    pub(crate) fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    pub(crate) fn answering(&self) -> &Admission {
+        &self.answering
+    }
+
+    /// Cancelled when shutdown begins.
+    pub(crate) fn closing(&self) -> &CancellationToken {
+        &self.closing
+    }
+
+    /// Refuse further sends and end the streams that are open.
+    pub(crate) fn close(&self) {
+        self.admission.close();
+        self.closing.cancel();
     }
 
     /// A scope that can be cancelled alone and is cancelled with this one.

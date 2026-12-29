@@ -851,3 +851,4 @@ theirs. Opt-in is the correct posture for both.
 - 2026-10-22 — Send-target resolution: a follow-up to a SUBMITTED or WORKING task is `UnsupportedOperation` (was `InvalidRequest`), consistent with the in-flight-executor refusal; accepting such messages is optional in the spec.
 - 2026-12-29 — §2.2: the MSRV note refers to the workspace `rust-version` instead of a stale number. No contract change.
 - 2026-12-29 — `A2aServer::into_tonic_router` and `into_routers` are replaced by `grpc_router()` and `handler()` over one shared server state. The auth stack on gRPC is unchanged.
+- 2026-12-29 — Streams on every transport end when graceful shutdown begins; the subscriber subscribes again elsewhere (ADR-034).

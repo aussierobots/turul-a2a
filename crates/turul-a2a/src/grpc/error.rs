@@ -24,6 +24,7 @@ pub fn a2a_to_status(err: A2aError) -> Status {
         "NOT_FOUND" => Code::NotFound,
         "FAILED_PRECONDITION" => Code::FailedPrecondition,
         "INVALID_ARGUMENT" => Code::InvalidArgument,
+        "UNAVAILABLE" => Code::Unavailable,
         _ => Code::Internal,
     };
     let reason = err.error_reason();
@@ -43,6 +44,14 @@ pub fn a2a_to_status(err: A2aError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shutting_down_server_is_unavailable() {
+        assert_eq!(
+            a2a_to_status(A2aError::ShuttingDown).code(),
+            Code::Unavailable
+        );
+    }
 
     #[test]
     fn invalid_request_has_no_error_info() {
