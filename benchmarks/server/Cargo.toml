@@ -18,3 +18,4 @@ turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true }
 turul-a2a-proto = { workspace = true }
 turul-a2a-types = { workspace = true }
+turul-http = { workspace = true }

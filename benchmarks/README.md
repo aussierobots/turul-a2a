@@ -2,7 +2,7 @@
 
 Measures an A2A server under the traffic its clients send, so that two versions of it can be compared.
 
-- `server/`: an in-memory agent, `a2a-bench-server`. It prints `listening ADDRESS`. It runs on the Tokio backend, or on the native one when built with `--features native`.
+- `server/`: an in-memory agent, `a2a-bench-server`. It prints `listening ADDRESS`. It runs on the Tokio backend, or on the native one when built with `--features native`. With `A2A_BENCH_TTL_SECS` set it expires finished tasks and old events, which bounds what its in-memory store holds. `run.sh` asks `/held` at the end of each run and writes the answers beside the rows.
 - `load/`: the client, `a2a-load`. It is a workspace of its own, so a change to the server's dependencies cannot change it.
 - `rates.tsv`: for each shape, the two rates it is offered at. Every server gets the same rates.
 - `rates-nodelay.tsv`: higher rates for `stream`, which only a server with `TCP_NODELAY` can carry.

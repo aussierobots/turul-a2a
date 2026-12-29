@@ -21,6 +21,7 @@ load_cpus=${LOAD_CPUS:-6-11,18-23}
 repeats=${REPEATS:-10}
 rates=${RATES:-$root/benchmarks/rates.tsv}
 refused=${out%.tsv}.refused.tsv
+rm -f "${out%.tsv}.held"
 
 cases=()
 [ -r "$rates" ]
@@ -76,6 +77,9 @@ for ((repeat = 0; repeat < repeats; repeat++)); do
       to=$out
       row=$(taskset -c "$load_cpus" "$load" "$address" "$shape" "$rate" "$pid") || { to=$refused; status=1; }
       printf '%s\t%s\t%s\n' "$label" "$repeat" "${row:-$shape	$rate	no result}" >> "$to"
+      # What the server's store holds at the end of the run.
+      printf '%s\t%s\t%s\t%s\t%s\n' "$label" "$repeat" "$shape" "$rate" \
+        "$(curl -sf -m 60 "http://$address/held" || echo unknown)" >> "${out%.tsv}.held"
       kill "$pid"
       wait "$pid" 2>/dev/null || true
       pid=

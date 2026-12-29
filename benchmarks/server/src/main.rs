@@ -11,7 +11,11 @@ use turul_rt::net::Net;
 
 use async_trait::async_trait;
 use turul_a2a::prelude::*;
+use turul_a2a::storage::{
+    A2aEventStore, A2aTaskStorage, InMemoryA2aStorage, RetentionConfig, TaskFilter,
+};
 use turul_a2a_types::{Artifact, Part};
+use turul_http::{Body, Request, RequestContext, Response};
 
 const CHUNKS: usize = 16;
 
@@ -91,14 +95,49 @@ impl AgentExecutor for Bench {
     }
 }
 
+/// The tasks the store holds, and the events of one of them.
+async fn holding(store: &InMemoryA2aStorage) -> String {
+    let filter = TaskFilter {
+        tenant: Some(String::new()),
+        owner: Some("anonymous".into()),
+        page_size: Some(1),
+        ..Default::default()
+    };
+    let Ok(page) = store.list_tasks(filter).await else {
+        return "unknown".into();
+    };
+    let events = match page.tasks.first() {
+        Some(task) => store
+            .get_events_after("", task.id(), 0)
+            .await
+            .map_or(0, |events| events.len()),
+        None => 0,
+    };
+    format!("tasks={} events_per_task={events}", page.total_size)
+}
+
 #[cfg_attr(feature = "native", turul_rt::main)]
 #[cfg_attr(not(feature = "native"), turul_rt::main(backend = "tokio"))]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = Net::current()?.bind(([127, 0, 0, 1], 0).into()).await?;
-    let mut server = A2aServer::builder()
-        .executor(Bench)
-        .build()?
-        .serve(listener)?;
+    // `A2A_BENCH_TTL_SECS` expires finished tasks and old events, to bound what the store holds.
+    let ttl = match std::env::var("A2A_BENCH_TTL_SECS") {
+        Ok(seconds) => seconds.parse::<u64>()?,
+        Err(_) => 0,
+    };
+    let storage = InMemoryA2aStorage::new().with_retention(RetentionConfig::new(ttl, ttl));
+    let held = storage.clone();
+    let mut builder = A2aServer::builder().executor(Bench).storage(storage).route(
+        "/held",
+        move |_: Request<Body>, _: RequestContext| {
+            let store = held.clone();
+            async move { Response::new(Body::from(holding(&store).await)) }
+        },
+    );
+    if ttl > 0 {
+        builder = builder.maintenance(Duration::from_millis(250));
+    }
+    let mut server = builder.build()?.serve(listener)?;
     println!("listening {}", server.local_addr());
     Err(server.failed().await.into())
 }
