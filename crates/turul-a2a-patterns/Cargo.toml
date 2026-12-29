@@ -25,5 +25,5 @@ jsonschema = { workspace = true }
 [dev-dependencies]
 turul-rt = { workspace = true, features = ["tokio"] }
 turul-rt-tokio = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 static_assertions = { workspace = true }

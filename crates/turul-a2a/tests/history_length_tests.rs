@@ -167,7 +167,7 @@ async fn negative_history_length_is_invalid_on_grpc() {
     use turul_a2a_proto as pb;
 
     let server = server(InMemoryA2aStorage::new());
-    let (router, tonic_router) = (server.handler(), server.grpc_router());
+    let (router, tonic_router) = (server.handler(), server.grpc_router().expect("grpc router"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let serve = tokio::spawn(async move {

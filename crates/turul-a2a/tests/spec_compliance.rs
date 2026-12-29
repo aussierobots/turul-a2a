@@ -1073,7 +1073,8 @@ mod skill_security_grpc_roundtrip {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("server build");
-        let (http_router, grpc_router) = (server.handler(), server.grpc_router());
+        let (http_router, grpc_router) =
+            (server.handler(), server.grpc_router().expect("grpc router"));
         let handle = tokio::spawn(async move {
             let _ = grpc_router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -1307,7 +1308,8 @@ mod grpc_parity {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("compliance server");
-        let (http_router, grpc_router) = (server.handler(), server.grpc_router());
+        let (http_router, grpc_router) =
+            (server.handler(), server.grpc_router().expect("grpc router"));
         let handle = tokio::spawn(async move {
             let _ = grpc_router
                 .serve_with_incoming(TcpListenerStream::new(listener))

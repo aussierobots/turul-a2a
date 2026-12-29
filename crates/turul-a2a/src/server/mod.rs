@@ -706,6 +706,9 @@ impl A2aServerBuilder {
             .executor
             .ok_or(A2aError::Internal("executor is required".into()))?;
 
+        for middleware in &self.middleware {
+            middleware.check_runtime()?;
+        }
         let liveness = &self.runtime_config;
         if !matches!(
             liveness.executor_class,
@@ -1286,10 +1289,19 @@ impl A2aServer {
     /// service would permit adopters to compose it into a custom tonic server without the auth
     /// layer and silently bypass authentication.
     #[cfg(feature = "grpc")]
-    pub fn grpc_router(&self) -> crate::grpc::LayeredGrpcRouter {
+    pub fn grpc_router(&self) -> Result<crate::grpc::LayeredGrpcRouter, A2aError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aError::Internal(
+                "gRPC needs a runtime on the Tokio backend".into(),
+            ));
+        }
         let (state, _) = self.augmented_state();
         let middleware_stack = state.middleware_stack.clone();
-        crate::grpc::make_owning_grpc_router(state, middleware_stack, Arc::clone(&self.scope))
+        Ok(crate::grpc::make_owning_grpc_router(
+            state,
+            middleware_stack,
+            Arc::clone(&self.scope),
+        ))
     }
 
     /// Serve HTTP on `acceptor`, which is any listener or a TLS listener. Serving stops when

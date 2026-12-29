@@ -1446,8 +1446,11 @@ async fn every_serving_path_runs_the_background_loops() {
     assert_sweeps_after_the_server_is_gone(|server| server.handler()).await;
     #[cfg(feature = "grpc")]
     {
-        assert_sweeps_after_the_server_is_gone(|server| (server.handler(), server.grpc_router()))
+        assert_sweeps_after_the_server_is_gone(|server| {
+            (server.handler(), server.grpc_router().expect("grpc router"))
+        })
+        .await;
+        assert_sweeps_after_the_server_is_gone(|server| server.grpc_router().expect("grpc router"))
             .await;
-        assert_sweeps_after_the_server_is_gone(|server| server.grpc_router()).await;
     }
 }

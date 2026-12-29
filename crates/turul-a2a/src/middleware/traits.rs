@@ -21,6 +21,15 @@ use super::error::MiddlewareError;
 /// shaped for auth errors (401/403 + `WWW-Authenticate`).
 #[async_trait]
 pub trait A2aMiddleware: Send + Sync {
+    /// Refuses a runtime this middleware cannot work on; `build()` calls it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the current runtime will not do.
+    fn check_runtime(&self) -> Result<(), crate::error::A2aError> {
+        Ok(())
+    }
+
     /// Validate the request and populate identity on the context.
     async fn before_request(&self, ctx: &mut RequestContext) -> Result<(), MiddlewareError>;
 

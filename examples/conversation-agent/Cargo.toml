@@ -10,7 +10,7 @@ turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
@@ -19,4 +19,4 @@ turul-http = { workspace = true, features = ["hyper"] }
 turul-rt-tokio = { workspace = true }
 turul-a2a-client = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["full", "macros", "rt-multi-thread", "time"] }

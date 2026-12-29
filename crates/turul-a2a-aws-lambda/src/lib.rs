@@ -420,6 +420,14 @@ impl LambdaA2aServerBuilder {
     /// the atomic store's push-dispatch flag disagree, `idle_task_timeout` is
     /// zero, or the `strip_path_prefix` value is malformed.
     pub fn build(self) -> Result<LambdaA2aHandler, A2aError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aError::Internal(
+                "a Lambda handler needs a runtime on the Tokio backend".into(),
+            ));
+        }
+        for middleware in &self.middleware {
+            middleware.check_runtime()?;
+        }
         let executor = self
             .executor
             .ok_or(A2aError::Internal("executor is required".into()))?;

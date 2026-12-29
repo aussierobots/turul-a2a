@@ -5188,6 +5188,7 @@ dependencies = [
  "turul-jwt-validator",
  "turul-rt",
  "turul-rt-core",
+ "turul-rt-native",
  "turul-rt-tokio",
 ]
 
@@ -5218,6 +5219,7 @@ dependencies = [
  "turul-http",
  "turul-rt",
  "turul-rt-core",
+ "turul-rt-native",
  "turul-rt-tokio",
  "url",
  "uuid",
@@ -5233,6 +5235,7 @@ dependencies = [
  "serde_json",
  "static_assertions",
  "thiserror",
+ "tokio",
  "tonic",
  "tonic-prost",
  "tonic-types",

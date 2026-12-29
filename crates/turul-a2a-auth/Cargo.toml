@@ -23,15 +23,17 @@ rust_crypto = ["turul-jwt-validator/rust_crypto"]
 turul-a2a = { workspace = true }
 turul-a2a-proto = { workspace = true }
 turul-jwt-validator = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-turul-rt = { workspace = true, features = ["tokio"] }
+turul-rt = { workspace = true, features = ["native", "tokio"] }
+turul-rt-native = { workspace = true }
 turul-rt-tokio = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 jsonwebtoken = { workspace = true }
 static_assertions = { workspace = true }
 aws-lc-rs = { workspace = true }

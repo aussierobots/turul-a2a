@@ -10,7 +10,7 @@ turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 

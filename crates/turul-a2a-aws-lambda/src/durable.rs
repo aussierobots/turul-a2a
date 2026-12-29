@@ -65,6 +65,11 @@ impl DurableExecutorQueue for SqsDurableExecutorQueue {
     }
 
     async fn enqueue(&self, job: QueuedExecutorJob) -> Result<(), QueueError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(QueueError::Transport(
+                "the SQS queue needs a runtime on the Tokio backend".into(),
+            ));
+        }
         let encoded = serde_json::to_string(&job)?;
         let max = self.max_payload_bytes();
         if encoded.len() > max {

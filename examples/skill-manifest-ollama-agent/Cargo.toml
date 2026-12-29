@@ -14,7 +14,7 @@ turul-a2a-patterns = { workspace = true }
 turul-llm-core = { workspace = true }
 turul-llm-ollama = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }

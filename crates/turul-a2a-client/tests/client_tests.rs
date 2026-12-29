@@ -1133,3 +1133,11 @@ on_both_backends!(
     a_base_url_with_credentials_is_refused,
     a_timeout_beyond_the_clock_bounds_nothing,
 );
+
+#[cfg(feature = "grpc")]
+#[turul_rt::test(runtime = turul_rt_native::Runtime)]
+async fn the_grpc_client_on_the_native_backend_is_refused() {
+    let refused = turul_a2a_client::grpc::A2aGrpcClient::connect("http://127.0.0.1:1").await;
+    let error = refused.err().expect("refused").to_string();
+    assert!(error.contains("Tokio backend"), "{error}");
+}

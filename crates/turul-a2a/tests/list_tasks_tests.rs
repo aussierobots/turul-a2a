@@ -313,7 +313,8 @@ mod grpc {
             .storage(storage)
             .build()
             .expect("grpc build")
-            .grpc_router();
+            .grpc_router()
+            .expect("grpc router");
         let handle = tokio::spawn(async move {
             let _ = tonic_router
                 .serve_with_incoming(TcpListenerStream::new(listener))

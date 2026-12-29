@@ -272,7 +272,7 @@ async fn harness() -> Harness {
         .expect("server build");
     #[cfg(feature = "grpc")]
     {
-        let (router, tonic_router) = (server.handler(), server.grpc_router());
+        let (router, tonic_router) = (server.handler(), server.grpc_router().expect("grpc router"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let grpc_addr = listener.local_addr().unwrap();
         let grpc = tokio::spawn(async move {

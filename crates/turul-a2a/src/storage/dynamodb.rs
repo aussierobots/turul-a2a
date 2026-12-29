@@ -255,6 +255,7 @@ pub struct DynamoDbA2aStorage {
 impl DynamoDbA2aStorage {
     /// Creates a store using a DynamoDB client built from the default AWS configuration chain.
     pub async fn new(config: DynamoDbConfig) -> Result<Self, A2aStorageError> {
+        Self::require_tokio()?;
         let aws_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
         let client = Client::new(&aws_config);
         Ok(Self {
@@ -265,12 +266,26 @@ impl DynamoDbA2aStorage {
     }
 
     /// Creates a store from an existing DynamoDB client.
-    pub fn from_client(client: Client, config: DynamoDbConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`A2aStorageError::DatabaseError`] without a current Tokio runtime.
+    pub fn from_client(client: Client, config: DynamoDbConfig) -> Result<Self, A2aStorageError> {
+        Self::require_tokio()?;
+        Ok(Self {
             client,
             config,
             push_dispatch_enabled: false,
+        })
+    }
+
+    fn require_tokio() -> Result<(), A2aStorageError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aStorageError::DatabaseError(
+                "DynamoDB storage needs a runtime on the Tokio backend".into(),
+            ));
         }
+        Ok(())
     }
 
     /// Opt in to atomic pending-dispatch marker writes.
@@ -4400,7 +4415,8 @@ mod tests {
                 push_pending_dispatches_table: TEST_PENDING_DISPATCHES_TABLE.into(),
                 ..DynamoDbConfig::default()
             },
-        );
+        )
+        .expect("on Tokio");
 
         Some(TestStorage {
             inner: storage,
@@ -5642,7 +5658,8 @@ mod tests {
                     push_configs_table: "test_a2a_push_configs_absent".into(),
                     ..s.inner.config.clone()
                 },
-            ),
+            )
+            .expect("on Tokio"),
             tenant_prefix: s.tenant_prefix,
         };
         let tenant = s.scoped_tenant("default");

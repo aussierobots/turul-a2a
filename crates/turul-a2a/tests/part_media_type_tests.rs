@@ -150,7 +150,8 @@ async fn grpc_send_refuses_unsupported_part_media_type() {
         .bind(([127, 0, 0, 1], 0))
         .build()
         .unwrap()
-        .grpc_router();
+        .grpc_router()
+        .expect("grpc router");
     tokio::spawn(async move {
         let _ = grpc
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))

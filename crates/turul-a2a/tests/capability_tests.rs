@@ -482,7 +482,8 @@ mod grpc {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
-            .grpc_router();
+            .grpc_router()
+            .expect("grpc router");
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))

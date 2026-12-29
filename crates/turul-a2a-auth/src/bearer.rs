@@ -1,6 +1,7 @@
 //! Bearer/JWT auth middleware.
 
 use std::sync::Arc;
+use turul_a2a::error::A2aError;
 
 use async_trait::async_trait;
 use turul_a2a::middleware::{
@@ -46,6 +47,16 @@ impl BearerMiddleware {
 
 #[async_trait]
 impl A2aMiddleware for BearerMiddleware {
+    fn check_runtime(&self) -> Result<(), A2aError> {
+        // The validator fetches its keys over Tokio.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aError::Internal(
+                "bearer authentication needs a runtime on the Tokio backend".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn before_request(&self, ctx: &mut RequestContext) -> Result<(), MiddlewareError> {
         let token = ctx
             .bearer_token

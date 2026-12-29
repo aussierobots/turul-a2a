@@ -74,6 +74,12 @@ impl AnyOfMiddleware {
 
 #[async_trait]
 impl A2aMiddleware for AnyOfMiddleware {
+    fn check_runtime(&self) -> Result<(), crate::error::A2aError> {
+        self.children
+            .iter()
+            .try_for_each(|child| child.check_runtime())
+    }
+
     async fn before_request(&self, ctx: &mut RequestContext) -> Result<(), MiddlewareError> {
         let mut errors: Vec<MiddlewareError> = Vec::new();
 

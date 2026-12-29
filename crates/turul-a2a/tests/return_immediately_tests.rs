@@ -810,7 +810,7 @@ mod grpc_inline_push_config {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("build");
-        let router = server.grpc_router();
+        let router = server.grpc_router().expect("grpc router");
         let handle = tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))

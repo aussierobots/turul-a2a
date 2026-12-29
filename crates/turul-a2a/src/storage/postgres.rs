@@ -60,6 +60,11 @@ impl PostgresA2aStorage {
     ///
     /// Returns `A2aStorageError::DatabaseError` when the connection or schema creation fails.
     pub async fn new(config: PostgresConfig) -> Result<Self, A2aStorageError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aStorageError::DatabaseError(
+                "PostgreSQL storage needs a runtime on the Tokio backend".into(),
+            ));
+        }
         let pool = PgPoolOptions::new()
             .max_connections(config.max_connections)
             .connect(&config.database_url)

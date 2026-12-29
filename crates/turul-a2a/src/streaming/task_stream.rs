@@ -18,7 +18,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio_stream::wrappers::ReceiverStream;
 use turul_a2a_types::{Task, TaskState};
 
 use super::{StreamEvent, TaskEvents};
@@ -42,7 +41,7 @@ pub(crate) enum StreamItem {
 }
 
 pub(crate) struct TaskEventStream {
-    pub(crate) items: ReceiverStream<Result<StreamItem, A2aError>>,
+    pub(crate) items: futures::stream::BoxStream<'static, Result<StreamItem, A2aError>>,
 }
 
 fn closes_stream(state: TaskState) -> bool {
@@ -63,7 +62,7 @@ pub(crate) fn task_event_stream(
     sequence: u64,
     mut events_changed: TaskEvents,
 ) -> TaskEventStream {
-    let (tx, rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
 
     let timer = service.clone();
     let closing = service.closing().clone();
@@ -114,13 +113,13 @@ pub(crate) fn task_event_stream(
     });
 
     TaskEventStream {
-        items: ReceiverStream::new(rx),
+        items: Box::pin(futures::stream::poll_fn(move |cx| rx.poll_recv(cx))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use tokio_stream::StreamExt;
+    use futures::StreamExt;
     use turul_a2a_types::TaskStatus;
 
     use super::*;
