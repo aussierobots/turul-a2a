@@ -12,11 +12,10 @@
 mod common;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -61,7 +60,7 @@ fn server(storage: InMemoryA2aStorage) -> A2aServer {
 }
 
 async fn http_call(
-    router: &axum::Router,
+    router: &turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<Value>,
@@ -75,14 +74,14 @@ async fn http_call(
         .unwrap();
     let resp = router.clone().oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
 
-async fn jsonrpc(router: &axum::Router, method: &str, params: Value) -> Value {
+async fn jsonrpc(router: &turul_a2a::A2aHandler, method: &str, params: Value) -> Value {
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     http_call(router, Method::POST, "/jsonrpc", Some(body))
         .await
@@ -97,13 +96,13 @@ fn send_body(history_length: i32) -> Value {
 }
 
 /// A completed task to read back; returns its id.
-async fn seed_task(router: &axum::Router) -> String {
+async fn seed_task(router: &turul_a2a::A2aHandler) -> String {
     let (status, body) = http_call(router, Method::POST, "/message:send", Some(send_body(1))).await;
     assert_eq!(status, 200, "{body}");
     body["task"]["id"].as_str().unwrap().to_string()
 }
 
-async fn task_count(router: &axum::Router) -> u64 {
+async fn task_count(router: &turul_a2a::A2aHandler) -> u64 {
     let (status, page) = http_call(router, Method::GET, "/tasks", None).await;
     assert_eq!(status, 200, "{page}");
     page["totalSize"].as_u64().unwrap()
@@ -111,7 +110,7 @@ async fn task_count(router: &axum::Router) -> u64 {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn negative_history_length_is_invalid_on_http_and_jsonrpc() {
-    let router = server(InMemoryA2aStorage::new()).into_router();
+    let router = server(InMemoryA2aStorage::new()).handler();
     let task_id = seed_task(&router).await;
 
     for uri in [
@@ -167,7 +166,8 @@ async fn negative_history_length_is_invalid_on_grpc() {
     use tokio_stream::wrappers::TcpListenerStream;
     use turul_a2a_proto as pb;
 
-    let (router, tonic_router) = server(InMemoryA2aStorage::new()).into_routers();
+    let server = server(InMemoryA2aStorage::new());
+    let (router, tonic_router) = (server.handler(), server.grpc_router());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let serve = tokio::spawn(async move {

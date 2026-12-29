@@ -43,7 +43,7 @@ impl AgentExecutor for LambdaEchoExecutor {
                     "lambda-echo",
                     "Lambda Echo",
                     "Echoes a fixed greeting back as an artifact. Demonstrates the \
-                     A2A executor + axum router running inside the AWS Lambda \
+                     A2A executor running inside the AWS Lambda \
                      adapter via a single Function URL invocation.",
                 )
                 .tags(vec!["echo", "lambda", "demo"])

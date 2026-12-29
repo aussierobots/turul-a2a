@@ -80,7 +80,7 @@ The test doubles as the
 
 ## Runtime scope
 
-Server-runtime only (plain Axum). This is a **scope choice**, not a
+Server-runtime only (a plain HTTP server). This is a **scope choice**, not a
 framework limitation — the Lambda adapter supports buffered-streaming
 `/message:stream` (`crates/turul-a2a-aws-lambda/src/lib.rs:6-8`). A Lambda
 variant would demonstrate buffered SSE rather than live wire-streaming;

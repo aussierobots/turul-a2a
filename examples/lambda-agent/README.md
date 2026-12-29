@@ -46,9 +46,9 @@ payloads.
 
 ## Streaming and push caveats
 
-- **Streaming (`/message:stream`, `:subscribe`) is not supported in this adapter
-  (ADR-008).** The Lambda request/response model has no long-lived connection;
-  the server returns an `UnsupportedOperationError` for streaming surfaces.
+- **Streaming (`/message:stream`, `:subscribe`) is buffered (ADR-008).** The
+  Lambda request/response model has no long-lived connection: the events are
+  collected and returned in one response when the stream closes.
 - **Push delivery is external.** `.with_push_dispatch_enabled(true)` tells the
   storage to write the atomic `a2a_push_pending_dispatches` marker on task
   terminals. The request Lambda does NOT call the webhook — the two worker

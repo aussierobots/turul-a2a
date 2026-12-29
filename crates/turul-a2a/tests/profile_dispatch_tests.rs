@@ -27,10 +27,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -283,7 +282,7 @@ async fn profile_header_on_agent_without_profile_is_ignored() {
         .storage(InMemoryA2aStorage::new())
         .build()
         .unwrap()
-        .into_router();
+        .handler();
     let resp = router
         .oneshot(http_post(
             "/message:send",
@@ -628,7 +627,7 @@ mod grpc {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
-            .into_tonic_router();
+            .grpc_router();
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -876,15 +875,15 @@ impl AgentExecutor for ProfileTestExecutor {
     }
 }
 
-fn http_router(required: bool) -> (axum::Router, Seen) {
+fn http_router(required: bool) -> (turul_a2a::A2aHandler, Seen) {
     router_with_card(base_card(vec![skill_invocation_extension(required)], false))
 }
 
-fn streaming_http_router() -> (axum::Router, Seen) {
+fn streaming_http_router() -> (turul_a2a::A2aHandler, Seen) {
     router_with_card(base_card(vec![skill_invocation_extension(false)], true))
 }
 
-fn router_with_card(card: turul_a2a_proto::AgentCard) -> (axum::Router, Seen) {
+fn router_with_card(card: turul_a2a_proto::AgentCard) -> (turul_a2a::A2aHandler, Seen) {
     let seen = Seen::default();
     let router = A2aServer::builder()
         .executor(ProfileTestExecutor {
@@ -894,7 +893,7 @@ fn router_with_card(card: turul_a2a_proto::AgentCard) -> (axum::Router, Seen) {
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("server build should succeed")
-        .into_router();
+        .handler();
     (router, seen)
 }
 
@@ -910,8 +909,8 @@ fn http_post(uri: &str, body: &str, headers: &[(&str, &str)]) -> Request<Body> {
     builder.body(Body::from(body.to_string())).unwrap()
 }
 
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+async fn json_body(resp: turul_http::Response<turul_http::Body>) -> serde_json::Value {
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 

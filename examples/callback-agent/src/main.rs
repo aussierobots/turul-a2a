@@ -12,6 +12,7 @@ use callback_agent::{CallbackExecutor, spawn_webhook_receiver};
 use tokio::sync::mpsc;
 use turul_a2a::A2aServer;
 use turul_a2a::storage::InMemoryA2aStorage;
+use turul_rt::net::Net;
 
 const AGENT_PORT: u16 = 3003;
 const WEBHOOK_PORT: u16 = 3004;
@@ -23,9 +24,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Receiver side first so the agent can deliver to it the moment
     // the executor completes.
-    let webhook_listener = tokio::net::TcpListener::bind(("127.0.0.1", WEBHOOK_PORT)).await?;
+    let webhook_listener = Net::current()?
+        .bind(([127, 0, 0, 1], WEBHOOK_PORT).into())
+        .await?;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let _webhook_handle = spawn_webhook_receiver(webhook_listener, tx, DEMO_TOKEN);
+    let _webhook = spawn_webhook_receiver(webhook_listener, tx, DEMO_TOKEN)?;
 
     // Print received webhooks to stdout as they arrive.
     tokio::spawn(async move {

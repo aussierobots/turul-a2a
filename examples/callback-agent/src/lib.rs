@@ -23,15 +23,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::Router;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
 use tokio::sync::mpsc;
 use turul_a2a::card_builder::{AgentCardBuilder, AgentSkillBuilder};
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
 use turul_a2a_types::{Artifact, Message, Part, Task};
+use turul_http::{Body, HeaderMap, Method, Request, RequestContext, Response, StatusCode, hyper};
+use turul_rt::net::TcpListener;
 
 /// Header the framework uses to echo the `TaskPushNotificationConfig.token`
 /// back to the receiver.
@@ -112,15 +110,14 @@ pub struct ReceivedWebhook {
     pub body: serde_json::Value,
 }
 
-#[derive(Clone)]
 struct ReceiverState {
-    tx: Arc<mpsc::UnboundedSender<ReceivedWebhook>>,
-    expected_token: Arc<String>,
+    tx: mpsc::UnboundedSender<ReceivedWebhook>,
+    expected_token: String,
 }
 
 async fn webhook_handler(
-    State(state): State<ReceiverState>,
-    headers: HeaderMap,
+    state: &ReceiverState,
+    headers: &HeaderMap,
     body: String,
 ) -> (StatusCode, &'static str) {
     let token_header = headers
@@ -132,7 +129,7 @@ async fn webhook_handler(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let content_type_header = headers
-        .get(axum::http::header::CONTENT_TYPE)
+        .get("content-type")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
@@ -160,27 +157,51 @@ async fn webhook_handler(
     (StatusCode::OK, "ok")
 }
 
-/// Spawn an HTTP webhook receiver on the given listener. Every
-/// received call is forwarded on `tx` (so callers — binary or test —
-/// can drain them however they like). Returns the JoinHandle so the
-/// caller can abort on shutdown and avoid leaking the listener.
+/// Serve an HTTP webhook receiver at `POST /webhook` on the given
+/// listener. Every received call is forwarded on `tx` (so callers —
+/// binary or test — can drain them however they like). Dropping the
+/// returned server closes the listener.
 ///
 /// Token validation is enforced: calls whose `X-Turul-Push-Token`
 /// header does not match `expected_token` are rejected with 401 and
 /// surfaced with a `_rejected_reason` marker in `body`.
+///
+/// # Errors
+///
+/// Returns an error if the server cannot be started on the listener.
 pub fn spawn_webhook_receiver(
-    listener: tokio::net::TcpListener,
+    listener: TcpListener,
     tx: mpsc::UnboundedSender<ReceivedWebhook>,
     expected_token: impl Into<String>,
-) -> tokio::task::JoinHandle<()> {
-    let state = ReceiverState {
-        tx: Arc::new(tx),
-        expected_token: Arc::new(expected_token.into()),
+) -> std::io::Result<hyper::Server> {
+    let state = Arc::new(ReceiverState {
+        tx,
+        expected_token: expected_token.into(),
+    });
+    let handler = move |request: Request<Body>, _cx: RequestContext| {
+        let state = state.clone();
+        async move {
+            let (status, text) = if request.uri().path() != "/webhook" {
+                (StatusCode::NOT_FOUND, "no such path")
+            } else if request.method() != Method::POST {
+                (StatusCode::METHOD_NOT_ALLOWED, "POST only")
+            } else {
+                let (parts, body) = request.into_parts();
+                match body.collect(1024 * 1024).await {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        webhook_handler(&state, &parts.headers, text).await
+                    }
+                    Err(_) => (StatusCode::BAD_REQUEST, "unreadable body"),
+                }
+            };
+            let mut response = Response::new(Body::from(text));
+            *response.status_mut() = status;
+            response
+        }
     };
-    let app = Router::new()
-        .route("/webhook", post(webhook_handler))
-        .with_state(state);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    })
+    hyper::Server::builder()
+        .listener(listener)
+        .handler(handler)
+        .build()
 }

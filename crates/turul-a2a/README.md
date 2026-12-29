@@ -71,9 +71,9 @@ cargo run -p grpc-agent --bin grpc-client -- stream "hello"
 ```
 
 All 11 `lf.a2a.v1.A2AService` RPCs are served via
-`A2aServer::into_tonic_router()`, or `A2aServer::into_routers()` to
-serve HTTP and gRPC from one process over one shared server state.
-Both always layer the same Tower auth stack as the HTTP path.
+`A2aServer::grpc_router()`; `A2aServer::handler()` gives the HTTP side
+of the same server, so one process serves both over one shared state.
+Both run the same auth middleware.
 Streaming consumes the same durable event store and stream contract
 as SSE. `grpc-reflection` and
 `grpc-health` are optional sub-features.

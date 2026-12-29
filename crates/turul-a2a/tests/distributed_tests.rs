@@ -10,16 +10,15 @@ mod common;
 
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::card_builder::AgentCardBuilder;
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
 use turul_a2a::middleware::MiddlewareStack;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a::streaming::TaskEventBroker;
 use turul_a2a_types::{Message, Task};
@@ -53,7 +52,7 @@ impl AgentExecutor for TestExecutor {
 
 /// Create two router instances sharing the SAME storage backend.
 /// Each has its own event broker (simulating separate processes).
-fn two_instances() -> (axum::Router, axum::Router) {
+fn two_instances() -> (turul_a2a::A2aHandler, turul_a2a::A2aHandler) {
     let shared_storage = InMemoryA2aStorage::new();
 
     let state_a = AppState {
@@ -90,7 +89,10 @@ fn two_instances() -> (axum::Router, axum::Router) {
         durable_executor_queue: None,
     };
 
-    (build_router(state_a), build_router(state_b))
+    (
+        turul_a2a::A2aHandler::new(state_a),
+        turul_a2a::A2aHandler::new(state_b),
+    )
 }
 
 fn send_body(id: &str) -> String {
@@ -98,10 +100,13 @@ fn send_body(id: &str) -> String {
         .to_string()
 }
 
-async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_json::Value) {
+async fn json_response(
+    router: turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> (u16, serde_json::Value) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&body).unwrap_or_default())
 }
 

@@ -140,21 +140,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// router without binding a socket.
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use axum::http::Request;
-    use http_body_util::BodyExt;
     use serde_json::{Value, json};
-    use tower::ServiceExt;
+    use turul_http::{Body, Handler as _, Request};
 
     async fn call(req: Request<Body>) -> (u16, Value) {
-        let resp = super::server()
-            .unwrap()
-            .into_router()
-            .oneshot(req)
-            .await
-            .unwrap();
+        // What the host of a request lends the handler.
+        let scope = turul_rt_core::RuntimeHandle::current().scope();
+        let cx = turul_http::RequestContext::new(
+            turul_http::RequestId(1),
+            scope.handle(),
+            Default::default(),
+            None,
+            None,
+        );
+        let server = super::server().unwrap();
+        let resp = server.handler().handle(req, cx).await;
         let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 

@@ -9,14 +9,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task};
 
@@ -160,7 +159,11 @@ fn state_with(executor: impl AgentExecutor + 'static) -> AppState {
 // Helpers
 // =========================================================
 
-async fn post_json(router: axum::Router, uri: &str, body: &str) -> (u16, serde_json::Value) {
+async fn post_json(
+    router: turul_a2a::A2aHandler,
+    uri: &str,
+    body: &str,
+) -> (u16, serde_json::Value) {
     let req = Request::post(uri)
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -168,18 +171,18 @@ async fn post_json(router: axum::Router, uri: &str, body: &str) -> (u16, serde_j
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let st = resp.status().as_u16();
-    let b = resp.into_body().collect().await.unwrap().to_bytes();
+    let b = resp.into_body().collect(usize::MAX).await.unwrap();
     (st, serde_json::from_slice(&b).unwrap_or_default())
 }
 
-async fn get_json(router: axum::Router, uri: &str) -> (u16, serde_json::Value) {
+async fn get_json(router: turul_a2a::A2aHandler, uri: &str) -> (u16, serde_json::Value) {
     let req = Request::get(uri)
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let st = resp.status().as_u16();
-    let b = resp.into_body().collect().await.unwrap().to_bytes();
+    let b = resp.into_body().collect(usize::MAX).await.unwrap();
     (st, serde_json::from_slice(&b).unwrap_or_default())
 }
 
@@ -196,7 +199,7 @@ fn jrpc(method: &str, params: serde_json::Value, id: i64) -> String {
     serde_json::json!({"jsonrpc":"2.0","method":method,"params":params,"id":id}).to_string()
 }
 
-async fn jrpc_call(router: axum::Router, body: &str) -> (u16, serde_json::Value) {
+async fn jrpc_call(router: turul_a2a::A2aHandler, body: &str) -> (u16, serde_json::Value) {
     post_json(router, "/jsonrpc", body).await
 }
 
@@ -210,7 +213,7 @@ async fn e2e_send_message_lifecycle() {
 
     // Send → creates task, executor completes it
     let (status, body) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         "/message:send",
         &send_body("e1", "go"),
     )
@@ -222,7 +225,11 @@ async fn e2e_send_message_lifecycle() {
     assert!(task.get("status").is_some());
 
     // GetTask confirms persisted state
-    let (status, body) = get_json(build_router(st.clone()), &format!("/tasks/{tid}")).await;
+    let (status, body) = get_json(
+        turul_a2a::A2aHandler::new(st.clone()),
+        &format!("/tasks/{tid}"),
+    )
+    .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], tid);
 
@@ -244,7 +251,7 @@ async fn e2e_multi_turn_input_required() {
 
     // First send → INPUT_REQUIRED
     let (status, body) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         "/message:send",
         &send_body("mt1", "first"),
     )
@@ -256,7 +263,7 @@ async fn e2e_multi_turn_input_required() {
 
     // Second send with same task_id → resumes the SAME task → COMPLETED
     let (status, body) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         "/message:send",
         &send_body_with_task("mt2", "follow-up", &tid),
     )
@@ -271,7 +278,7 @@ async fn e2e_multi_turn_input_required() {
 
     // The executor adds no messages, so history is exactly the two user
     // turns, in order.
-    let (_, body) = get_json(build_router(st), &format!("/tasks/{tid}")).await;
+    let (_, body) = get_json(turul_a2a::A2aHandler::new(st), &format!("/tasks/{tid}")).await;
     let ids: Vec<&str> = body["history"]
         .as_array()
         .expect("history")
@@ -291,7 +298,7 @@ async fn e2e_cancel_non_terminal() {
 
     // Create task that stops at INPUT_REQUIRED
     let (_, body) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         "/message:send",
         &send_body("cn1", "pause"),
     )
@@ -300,7 +307,7 @@ async fn e2e_cancel_non_terminal() {
 
     // Cancel it
     let (status, body) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         &format!("/tasks/{tid}:cancel"),
         "",
     )
@@ -309,7 +316,7 @@ async fn e2e_cancel_non_terminal() {
     assert_eq!(body["status"]["state"], "TASK_STATE_CANCELED");
 
     // Verify persisted
-    let (_, body) = get_json(build_router(st), &format!("/tasks/{tid}")).await;
+    let (_, body) = get_json(turul_a2a::A2aHandler::new(st), &format!("/tasks/{tid}")).await;
     assert_eq!(body["status"]["state"], "TASK_STATE_CANCELED");
 }
 
@@ -320,7 +327,7 @@ async fn e2e_cancel_non_terminal() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_streaming_event_sequence() {
     let st = state_with(CompletingExecutor);
-    let router = build_router(st);
+    let router = turul_a2a::A2aHandler::new(st);
     let req = Request::post("/message:stream")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -395,7 +402,7 @@ async fn e2e_subscribe_live_task() {
         .unwrap();
 
     // Subscribe to the non-terminal task
-    let router = build_router(st.clone());
+    let router = turul_a2a::A2aHandler::new(st.clone());
     let req = Request::get("/tasks/sub-e2e-1:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -454,7 +461,7 @@ async fn e2e_pagination() {
     // Create 7 tasks
     for i in 0..7 {
         post_json(
-            build_router(st.clone()),
+            turul_a2a::A2aHandler::new(st.clone()),
             "/message:send",
             &send_body(&format!("pg{i}"), "t"),
         )
@@ -470,7 +477,7 @@ async fn e2e_pagination() {
             Some(t) => format!("/tasks?pageSize=3&pageToken={t}"),
             None => "/tasks?pageSize=3".to_string(),
         };
-        let (_, body) = get_json(build_router(st.clone()), &uri).await;
+        let (_, body) = get_json(turul_a2a::A2aHandler::new(st.clone()), &uri).await;
         assert_eq!(body["totalSize"], 7);
         let tasks = body["tasks"].as_array().unwrap();
         page_sizes.push(tasks.len());
@@ -500,7 +507,11 @@ async fn e2e_pagination() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_agent_card() {
     let st = state_with(CompletingExecutor);
-    let (status, body) = get_json(build_router(st), "/.well-known/agent-card.json").await;
+    let (status, body) = get_json(
+        turul_a2a::A2aHandler::new(st),
+        "/.well-known/agent-card.json",
+    )
+    .await;
     assert_eq!(status, 200);
     assert_eq!(body["name"], "E2E Agent");
     assert!(body.get("defaultInputModes").is_some());
@@ -512,7 +523,7 @@ async fn e2e_agent_card() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_extended_card_not_configured() {
     let st = state_with(CompletingExecutor);
-    let (status, body) = get_json(build_router(st), "/extendedAgentCard").await;
+    let (status, body) = get_json(turul_a2a::A2aHandler::new(st), "/extendedAgentCard").await;
     assert_eq!(status, 400);
     let details = body["error"]["details"].as_array().unwrap();
     assert_eq!(details[0]["reason"], "EXTENDED_AGENT_CARD_NOT_CONFIGURED");
@@ -525,7 +536,7 @@ async fn e2e_extended_card_not_configured() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn e2e_error_mapping_404() {
     let st = state_with(CompletingExecutor);
-    let (status, body) = get_json(build_router(st), "/tasks/nope").await;
+    let (status, body) = get_json(turul_a2a::A2aHandler::new(st), "/tasks/nope").await;
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], 404);
     let d = &body["error"]["details"].as_array().unwrap()[0];
@@ -538,14 +549,19 @@ async fn e2e_error_mapping_404() {
 async fn e2e_error_mapping_task_not_cancelable() {
     let st = state_with(CompletingExecutor);
     let (_, send) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         "/message:send",
         &send_body("em", "x"),
     )
     .await;
     let tid = send["task"]["id"].as_str().unwrap();
 
-    let (status, body) = post_json(build_router(st), &format!("/tasks/{tid}:cancel"), "").await;
+    let (status, body) = post_json(
+        turul_a2a::A2aHandler::new(st),
+        &format!("/tasks/{tid}:cancel"),
+        "",
+    )
+    .await;
     assert_eq!(status, 400);
     let d = &body["error"]["details"].as_array().unwrap()[0];
     assert_eq!(d["reason"], "TASK_NOT_CANCELABLE");
@@ -561,7 +577,7 @@ async fn e2e_tenant_isolation() {
 
     // Create under "alpha"
     let (_, body) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         "/alpha/message:send",
         &send_body("ti", "x"),
     )
@@ -569,26 +585,38 @@ async fn e2e_tenant_isolation() {
     let tid = body["task"]["id"].as_str().unwrap();
 
     // Visible under "alpha"
-    let (status, _) = get_json(build_router(st.clone()), &format!("/alpha/tasks/{tid}")).await;
+    let (status, _) = get_json(
+        turul_a2a::A2aHandler::new(st.clone()),
+        &format!("/alpha/tasks/{tid}"),
+    )
+    .await;
     assert_eq!(status, 200);
 
     // Invisible under default
-    let (status, _) = get_json(build_router(st.clone()), &format!("/tasks/{tid}")).await;
+    let (status, _) = get_json(
+        turul_a2a::A2aHandler::new(st.clone()),
+        &format!("/tasks/{tid}"),
+    )
+    .await;
     assert_eq!(status, 404);
 
     // Invisible under "beta"
-    let (status, _) = get_json(build_router(st.clone()), &format!("/beta/tasks/{tid}")).await;
+    let (status, _) = get_json(
+        turul_a2a::A2aHandler::new(st.clone()),
+        &format!("/beta/tasks/{tid}"),
+    )
+    .await;
     assert_eq!(status, 404);
 
     // List under "alpha" = 1, default = 0
-    let (_, body) = get_json(build_router(st.clone()), "/alpha/tasks").await;
+    let (_, body) = get_json(turul_a2a::A2aHandler::new(st.clone()), "/alpha/tasks").await;
     assert_eq!(body["totalSize"], 1);
-    let (_, body) = get_json(build_router(st.clone()), "/tasks").await;
+    let (_, body) = get_json(turul_a2a::A2aHandler::new(st.clone()), "/tasks").await;
     assert_eq!(body["totalSize"], 0);
 
     // Cancel under wrong tenant fails
     let (status, _) = post_json(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         &format!("/beta/tasks/{tid}:cancel"),
         "",
     )
@@ -606,7 +634,7 @@ async fn e2e_jsonrpc_parity() {
 
     // SendMessage via JSON-RPC
     let (_, body) = jrpc_call(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         &jrpc("SendMessage", serde_json::json!({"message":{"messageId":"jp","role":"ROLE_USER","parts":[{"text":"hi"}]}}), 1),
     ).await;
     assert!(body.get("error").is_none());
@@ -614,7 +642,7 @@ async fn e2e_jsonrpc_parity() {
 
     // GetTask via JSON-RPC
     let (_, body) = jrpc_call(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         &jrpc("GetTask", serde_json::json!({"id": tid}), 2),
     )
     .await;
@@ -622,7 +650,7 @@ async fn e2e_jsonrpc_parity() {
 
     // ListTasks via JSON-RPC
     let (_, body) = jrpc_call(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         &jrpc("ListTasks", serde_json::json!({}), 3),
     )
     .await;
@@ -630,7 +658,7 @@ async fn e2e_jsonrpc_parity() {
 
     // CancelTask (already completed) → -32002
     let (_, body) = jrpc_call(
-        build_router(st.clone()),
+        turul_a2a::A2aHandler::new(st.clone()),
         &jrpc("CancelTask", serde_json::json!({"id": tid}), 4),
     )
     .await;
@@ -641,7 +669,7 @@ async fn e2e_jsonrpc_parity() {
 
     // GetTask not found → -32001
     let (_, body) = jrpc_call(
-        build_router(st),
+        turul_a2a::A2aHandler::new(st),
         &jrpc("GetTask", serde_json::json!({"id": "nope"}), 5),
     )
     .await;

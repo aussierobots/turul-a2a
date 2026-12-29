@@ -1,5 +1,5 @@
 //! AWS Lambda adapter for [`turul-a2a`](https://docs.rs/turul-a2a): it feeds
-//! Lambda events to the same axum router the binary server uses, so one
+//! Lambda events to the same request handler the binary server uses, so one
 //! [`AgentExecutor`] runs unchanged
 //! behind a Function URL, API Gateway, ALB or SQS.
 //!
@@ -83,12 +83,84 @@
 mod adapter;
 mod auth;
 mod event;
-mod no_streaming;
 mod scheduled_recovery;
 mod stream_recovery;
 
 #[cfg(feature = "sqs")]
 mod durable;
+
+#[cfg(test)]
+mod invocation_context_tests {
+    use super::*;
+
+    struct Completes;
+
+    #[async_trait::async_trait]
+    impl AgentExecutor for Completes {
+        async fn execute(
+            &self,
+            task: &mut turul_a2a_types::Task,
+            _message: &turul_a2a_types::Message,
+            _ctx: &turul_a2a::executor::ExecutionContext,
+        ) -> Result<(), A2aError> {
+            task.complete();
+            Ok(())
+        }
+
+        fn agent_card(&self) -> turul_a2a_proto::AgentCard {
+            turul_a2a_proto::AgentCard {
+                name: "completes".into(),
+                capabilities: Some(turul_a2a_proto::AgentCapabilities {
+                    streaming: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_streaming_send_is_answered_as_one_buffered_stream() {
+        let handler = LambdaA2aServerBuilder::new()
+            .executor(Completes)
+            .storage(turul_a2a::storage::InMemoryA2aStorage::new())
+            .build()
+            .expect("build");
+        let request = http::Request::post("/message:stream")
+            .header("a2a-version", "1.0")
+            .header("content-type", "application/json")
+            .body(lambda_http::Body::Text(
+                r#"{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hi"}]}}"#
+                    .into(),
+            ))
+            .unwrap();
+
+        let response = handler.handle(request).await.expect("handled");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        let lambda_http::Body::Text(body) = response.body() else {
+            panic!("a text body");
+        };
+        assert!(body.contains("TASK_STATE_COMPLETED"), "{body}");
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn the_invocation_deadline_reaches_the_handler() {
+        let runtime = turul_rt_core::RuntimeHandle::current();
+        let mut context = lambda_http::Context::default();
+        context.deadline = (chrono::Utc::now().timestamp_millis() + 20_000) as u64;
+        let mut request = http::Request::new(turul_http::Body::empty());
+        request.extensions_mut().insert(context);
+
+        let cx = invocation_context(&request, &runtime.scope());
+        let left = cx
+            .deadline
+            .expect("a deadline")
+            .saturating_duration_since(runtime.now());
+        assert!(left <= std::time::Duration::from_secs(20));
+        assert!(left > std::time::Duration::from_secs(18));
+    }
+}
 
 /// A scope for tests that assemble a handler by hand. It stays open with the handler.
 #[cfg(test)]
@@ -111,10 +183,9 @@ mod scheduled_recovery_tests;
 #[cfg(test)]
 mod stream_recovery_tests;
 
-pub use adapter::{axum_to_lambda_response, lambda_to_axum_request};
+pub use adapter::{lambda_to_request, response_to_lambda};
 pub use auth::{AuthorizerMapping, LambdaAuthorizerMiddleware};
 pub use event::{LambdaEvent, classify_event};
-pub use no_streaming::NoStreamingLayer;
 pub use scheduled_recovery::{
     LambdaScheduledRecoveryConfig, LambdaScheduledRecoveryHandler, LambdaScheduledRecoveryResponse,
     handle_maintenance_trigger,
@@ -126,11 +197,14 @@ pub use durable::{SqsDurableExecutorQueue, drive_sqs_batch};
 
 use std::sync::Arc;
 
+use turul_http::Handler as _;
+
+use turul_a2a::A2aHandler;
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
 use turul_a2a::middleware::{A2aMiddleware, MiddlewareStack};
 use turul_a2a::push::A2aPushDeliveryStore;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::server::RuntimeConfig;
 use turul_a2a::storage::{
     A2aAtomicStore, A2aCancellationSupervisor, A2aEventStore, A2aPushNotificationStorage,
@@ -502,7 +576,7 @@ impl LambdaA2aServerBuilder {
             durable_executor_queue: self.durable_executor_queue,
         };
 
-        let router = build_router(state.clone());
+        let server = A2aHandler::new(state.clone());
 
         let path_prefix = match self.path_prefix {
             None => None,
@@ -527,7 +601,7 @@ impl LambdaA2aServerBuilder {
         };
 
         Ok(LambdaA2aHandler {
-            router,
+            server,
             state,
             _scope: Arc::new(scope),
             path_prefix,
@@ -541,10 +615,10 @@ impl Default for LambdaA2aServerBuilder {
     }
 }
 
-/// Lambda handler wrapping the axum Router.
+/// The A2A server behind a Lambda invocation.
 #[derive(Clone)]
 pub struct LambdaA2aHandler {
-    router: axum::Router,
+    server: A2aHandler,
     /// Held for SQS-event dispatch (`handle_sqs`) and the idle-task
     /// sweep (`cancel_idle_tasks`).
     state: AppState,
@@ -595,22 +669,23 @@ impl LambdaA2aHandler {
     ///
     /// # Errors
     ///
-    /// Returns an error if the request cannot be converted, the router fails,
+    /// Returns an error if the request cannot be converted
     /// or the response body cannot be read.
     pub async fn handle(
         &self,
         event: lambda_http::Request,
     ) -> Result<lambda_http::Response<lambda_http::Body>, lambda_http::Error> {
-        let axum_req = lambda_to_axum_request(event)?;
-        let axum_req = match &self.path_prefix {
-            Some(prefix) => adapter::strip_request_path_prefix(axum_req, prefix),
-            None => axum_req,
+        let request = lambda_to_request(event)?;
+        let request = match &self.path_prefix {
+            Some(prefix) => adapter::strip_request_path_prefix(request, prefix),
+            None => request,
         };
 
-        let axum_resp = tower::ServiceExt::oneshot(self.router.clone(), axum_req)
-            .await
-            .map_err(|e| lambda_http::Error::from(format!("Router error: {e}")))?;
-        let resp = axum_to_lambda_response(axum_resp).await;
+        // What the request spawns ends with the invocation.
+        let scope = self._scope.child();
+        let cx = invocation_context(&request, &scope);
+        let response = self.server.handle(request, cx).await;
+        let resp = response_to_lambda(response).await;
         // The environment can freeze once this returns.
         self.state.in_flight.abort_all();
         self.state.in_flight.wait_empty().await;
@@ -773,6 +848,30 @@ impl LambdaA2aHandler {
     }
 }
 
+/// What a handler is told about one invocation: its deadline, when Lambda gives one.
+fn invocation_context(
+    request: &http::Request<turul_http::Body>,
+    scope: &turul_rt_core::TaskScope,
+) -> turul_http::RequestContext {
+    static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let deadline = request
+        .extensions()
+        .get::<lambda_http::Context>()
+        .filter(|context| context.deadline > 0)
+        .map(|context| {
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let left = std::time::Duration::from_millis(context.deadline.saturating_sub(now_ms));
+            turul_rt_core::RuntimeHandle::current().now() + left
+        });
+    turul_http::RequestContext::new(
+        turul_http::RequestId(NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        scope.handle(),
+        turul_rt_core::CancellationToken::new(),
+        deadline,
+        None,
+    )
+}
+
 /// Inbound HTTP event shape detected by [`LambdaA2aHandler::handle_http_event_value`].
 ///
 /// The response envelope must match the inbound shape — see method
@@ -923,9 +1022,9 @@ mod handle_http_event_value_shape_tests {
             service: crate::test_service(),
             durable_executor_queue: None,
         };
-        let router = build_router(state.clone());
+        let server = A2aHandler::new(state.clone());
         LambdaA2aHandler {
-            router,
+            server,
             state,
             _scope: crate::test_scope(),
             path_prefix: None,
@@ -1128,9 +1227,9 @@ mod handle_http_event_value_shape_tests {
             service: crate::test_service(),
             durable_executor_queue: None,
         };
-        let router = build_router(state.clone());
+        let server = A2aHandler::new(state.clone());
         let handler = LambdaA2aHandler {
-            router,
+            server,
             state,
             _scope: crate::test_scope(),
             path_prefix: Some(Arc::from("/dev")),

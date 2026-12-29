@@ -81,20 +81,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// router without binding a socket.
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use http_body_util::BodyExt;
     use serde_json::{Value, json};
-    use tower::ServiceExt;
+    use turul_http::{Body, Handler as _};
 
-    async fn call(req: axum::http::Request<Body>) -> (u16, Value) {
-        let resp = super::server()
-            .unwrap()
-            .into_router()
-            .oneshot(req)
-            .await
-            .unwrap();
+    async fn call(req: turul_http::Request<Body>) -> (u16, Value) {
+        // What the host of a request lends the handler.
+        let scope = turul_rt_core::RuntimeHandle::current().scope();
+        let cx = turul_http::RequestContext::new(
+            turul_http::RequestId(1),
+            scope.handle(),
+            Default::default(),
+            None,
+            None,
+        );
+        let server = super::server().unwrap();
+        let resp = server.handler().handle(req, cx).await;
         let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
@@ -104,7 +107,7 @@ mod tests {
             "message": {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}
         });
         let (status, resp) = call(
-            axum::http::Request::post("/message:send")
+            turul_http::Request::post("/message:send")
                 .header("content-type", "application/json")
                 .header("a2a-version", "1.0")
                 .body(Body::from(body.to_string()))
@@ -122,7 +125,7 @@ mod tests {
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn agent_card_advertises_echo_skill() {
         let (status, card) = call(
-            axum::http::Request::get("/.well-known/agent-card.json")
+            turul_http::Request::get("/.well-known/agent-card.json")
                 .body(Body::empty())
                 .unwrap(),
         )

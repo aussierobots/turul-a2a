@@ -10,10 +10,14 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `A2aServer::handler()` gives the server as a `turul_http::Handler`, so an application can wrap it; `A2aServer::serve(listener)` serves it on a listener you bind; `A2aServerBuilder::route(path, handler)` adds your own routes (no authentication or `A2A-Version` check, and protocol paths are refused); `max_request_bytes` and `http_config` set the body and connection limits.
 - `turul-a2a-auth` features `aws_lc_rs` (default) and `rust_crypto` select the JWT crypto backend. For RustCrypto, set `default-features = false, features = ["rust_crypto"]` on both `turul-a2a-auth` and your own `turul-jwt-validator` dependency.
 
 ### Changed
 
+- **Breaking, server:** Axum is no longer used or exposed. `into_router`, `into_routers` and `into_tonic_router` are replaced by `handler()` and `grpc_router()`. `router::build_router`, `jsonrpc::jsonrpc_dispatch_handler`, `middleware::AuthLayer` and `middleware::TransportComplianceLayer` are removed, and the `router::core_*` functions return `Result<serde_json::Value, A2aError>`. Lambda's `lambda_to_axum_request`, `axum_to_lambda_response` and `NoStreamingLayer` become `lambda_to_request` and `response_to_lambda`.
+- **Behaviour, server:** requests time out after the blocking-send time plus its abort grace plus 10 seconds (45 with the defaults; streams are not cut once their head is sent), and a client that does not read a stream event within 10 seconds is disconnected. A malformed query string is answered with `Invalid query string: …`. A client that disconnects no longer ends the send it started. On Lambda the invocation deadline shortens the blocking-send wait, so the reply arrives before the invocation is stopped.
+- **Behaviour, server:** the HTTP server now limits what `axum::serve` did not: 1024 connections at once (streams included), 30 s each to read request headers, to write, and to finish an unread body, and request bodies of 8 MiB (raised to `max_request_bytes` when that is larger). `http_config` changes these.
 - **Breaking, executors:** `ExecutionContext::cancellation` is `turul_rt_core::CancellationToken` in place of `tokio_util`'s. `is_cancelled` and `cancelled` work as before.
 - **Breaking, custom hosting:** `TaskEventBroker`'s `subscribe`, `notify`, `remove` and `has_channel` are no longer `async`, and `subscribe` returns `TaskEvents` (`changed().await`) in place of a Tokio broadcast receiver.
 - **Breaking, server:** `A2aServerBuilder::build` and the Lambda builder's `build` must be called on a `turul-rt` runtime (`#[turul_rt::main(backend = "tokio")]` for a self-hosted server). The server's executors and background work run on the runtime current at `build`, which must be the one that serves it, and the background work now starts at `build`, so it runs however the server is served. A zero push reclaim sweep or maintenance interval is rejected.
@@ -30,7 +34,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Compatibility
 
 - Move every `turul-a2a*` crate you depend on to 0.3 together; 0.2 and 0.3 types do not mix.
-- Server code that does not use `BearerMiddleware` needs no code change. Every use of `A2aClient` does.
+- Executors that do not use the cancellation token need no change. Code that hosts the server on its own Axum application, and every use of `A2aClient`, does.
 - If you set `default-features = false` on `turul-a2a-auth`, which previously had no effect, you must now enable `aws_lc_rs` or `rust_crypto`, even if you only use API keys.
 - An application that enables both the `aws_lc_rs` and `rust_crypto` backends of `jsonwebtoken` must install one at startup, or the first token validation panics. See the `turul-a2a-auth` README. This also affects earlier releases.
 

@@ -17,14 +17,15 @@
 //! adopter API; tests use them where available and fall back to raw
 //! `turul_a2a_proto::AgentSkill` construction otherwise.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::card_builder::AgentSkillBuilder;
 use turul_a2a::error::A2aError;
@@ -291,7 +292,7 @@ async fn server_build_accepts_skill_requirement_satisfied_by_middleware() {
         .expect("build must succeed when middleware supplies the scheme");
 
     // The served public card MUST show exactly one `bearer` scheme.
-    let router = server.into_router();
+    let router = server.handler();
     let req = Request::builder()
         .method(Method::GET)
         .uri("/.well-known/agent-card.json")
@@ -300,7 +301,7 @@ async fn server_build_accepts_skill_requirement_satisfied_by_middleware() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let card: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
     let schemes = card
@@ -350,7 +351,7 @@ async fn server_build_accepts_skill_requirement_declared_by_adopter() {
         .build()
         .expect("build must succeed when adopter declares the scheme");
 
-    let router = server.into_router();
+    let router = server.handler();
     let req = Request::builder()
         .method(Method::GET)
         .uri("/.well-known/agent-card.json")
@@ -359,7 +360,7 @@ async fn server_build_accepts_skill_requirement_declared_by_adopter() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let card: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
     // The skill requirement round-trips exactly: one requirement naming
@@ -391,7 +392,7 @@ async fn middleware_contributions_and_skill_requirements_both_survive() {
         .build()
         .expect("build must succeed");
 
-    let router = server.into_router();
+    let router = server.handler();
     let req = Request::builder()
         .method(Method::GET)
         .uri("/.well-known/agent-card.json")
@@ -400,7 +401,7 @@ async fn middleware_contributions_and_skill_requirements_both_survive() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let card: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
     let schemes = card
@@ -474,7 +475,7 @@ async fn advertised_skill_requirements_do_not_install_middleware() {
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("build must succeed when all scheme refs are declared");
-    let router = server.into_router();
+    let router = server.handler();
 
     // Plain message body, no skill-targeting content, no Authorization.
     let body = serde_json::json!({
@@ -499,7 +500,7 @@ async fn advertised_skill_requirements_do_not_install_middleware() {
         200,
         "declaration-only: no middleware installed, request must pass"
     );
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         body.pointer("/task/status/state").and_then(|v| v.as_str()),
@@ -536,9 +537,9 @@ async fn server_build_accepts_extended_card_skill_requirement_satisfied_by_middl
         .header("A2A-Version", "1.0")
         .body(Body::empty())
         .unwrap();
-    let resp = server.into_router().oneshot(req).await.unwrap();
+    let resp = server.handler().oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let card: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
     let schemes = card

@@ -118,7 +118,6 @@ async fn send(state: &AppState, return_immediately: bool) -> serde_json::Value {
     .await
     .expect("send hung")
     .expect("send must succeed")
-    .0
 }
 
 async fn wait_registry_empty(state: &AppState) {

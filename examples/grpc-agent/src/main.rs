@@ -96,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = format!("127.0.0.1:{GRPC_PORT}").parse()?;
 
-    let router = server()?.into_tonic_router();
+    let router = server()?.grpc_router();
 
     println!("gRPC A2A agent listening on {addr}");
     println!();
@@ -132,7 +132,7 @@ mod tests {
     async fn client() -> A2aGrpcClient {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = super::server().unwrap().into_tonic_router();
+        let router = super::server().unwrap().grpc_router();
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))

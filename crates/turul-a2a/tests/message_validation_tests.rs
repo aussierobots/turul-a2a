@@ -14,11 +14,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext, ValidationContext};
@@ -98,7 +97,7 @@ fn server() -> (A2aServer, Arc<AtomicUsize>) {
 }
 
 async fn http_call(
-    router: &axum::Router,
+    router: &turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<Value>,
@@ -112,14 +111,14 @@ async fn http_call(
         .unwrap();
     let resp = router.clone().oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
 
-async fn jsonrpc(router: &axum::Router, method: &str, params: Value) -> Value {
+async fn jsonrpc(router: &turul_a2a::A2aHandler, method: &str, params: Value) -> Value {
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     http_call(router, Method::POST, "/jsonrpc", Some(body))
         .await
@@ -138,7 +137,7 @@ fn send_body(text: &str, task_id: Option<&str>) -> Value {
     json!({"message": message})
 }
 
-async fn task_count(router: &axum::Router) -> u64 {
+async fn task_count(router: &turul_a2a::A2aHandler) -> u64 {
     let (status, page) = http_call(router, Method::GET, "/tasks", None).await;
     assert_eq!(status, 200, "{page}");
     page["totalSize"].as_u64().unwrap()
@@ -147,7 +146,7 @@ async fn task_count(router: &axum::Router) -> u64 {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn refused_new_message_creates_nothing_on_http_and_jsonrpc() {
     let (server, executions) = server();
-    let router = server.into_router();
+    let router = server.handler();
 
     for path in ["/message:send", "/message:stream"] {
         let (status, body) =
@@ -188,7 +187,7 @@ async fn refused_new_message_creates_nothing_on_http_and_jsonrpc() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn refused_follow_up_leaves_the_task_untouched() {
     let (server, executions) = server();
-    let router = server.into_router();
+    let router = server.handler();
 
     let (status, body) = http_call(
         &router,
@@ -234,7 +233,7 @@ async fn refused_message_is_invalid_argument_on_grpc() {
     use turul_a2a_proto as pb;
 
     let (server, executions) = server();
-    let (router, tonic_router) = server.into_routers();
+    let (router, tonic_router) = (server.handler(), server.grpc_router());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let serve = tokio::spawn(async move {

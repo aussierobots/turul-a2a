@@ -36,7 +36,7 @@ terminal artifact. ~100ms, no infra.
 ## 2. Local HTTP only
 
 Runs `lambda-agent` under the Lambda runtime emulator. Proves the
-full lambda_runtime envelope conversion + axum router + executor
+full lambda_runtime envelope conversion + request handler + executor
 dispatch works locally.
 
 ```bash

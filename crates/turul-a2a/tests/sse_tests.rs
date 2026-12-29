@@ -9,14 +9,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::{A2aEventStore, A2aStorageError, InMemoryA2aStorage};
 use turul_a2a::streaming::StreamEvent;
 use turul_a2a_types::{Message, Task};
@@ -121,7 +120,7 @@ fn send_message_body(id: &str, text: &str) -> String {
 /// Stream `body` to a closing state. The caller keeps its router (and
 /// so the server state) alive, so the end of the stream is the
 /// server's decision, not a dropped broker.
-async fn closed_stream(router: &axum::Router, body: &str) -> Vec<serde_json::Value> {
+async fn closed_stream(router: &turul_a2a::A2aHandler, body: &str) -> Vec<serde_json::Value> {
     let req = Request::post("/message:stream")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -141,7 +140,7 @@ async fn closed_stream(router: &axum::Router, body: &str) -> Vec<serde_json::Val
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_returns_text_event_stream() {
     let state = test_state();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::post("/message:stream")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -164,7 +163,7 @@ async fn message_stream_returns_text_event_stream() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_first_event_is_task_snapshot() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let events = closed_stream(&router, &send_message_body("sse-first", "start")).await;
 
     // A2A §3.1.2: the stream MUST begin with the Task object.
@@ -182,7 +181,7 @@ async fn message_stream_first_event_is_task_snapshot() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_events_are_proto_correct_stream_response() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let events = closed_stream(&router, &send_message_body("sse-shape", "check shape")).await;
 
     // Every event must be a valid StreamResponse variant: the Task
@@ -200,7 +199,7 @@ async fn message_stream_events_are_proto_correct_stream_response() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_closes_after_the_terminal_event() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let events = closed_stream(&router, &send_message_body("sse-term", "complete me")).await;
 
     // SUBMITTED and WORKING are reflected in the snapshot and not
@@ -220,7 +219,7 @@ async fn message_stream_closes_after_the_terminal_event() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn message_stream_tenant_prefixed_works() {
     let state = test_state();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::post("/acme/message:stream")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -244,7 +243,7 @@ async fn message_stream_tenant_prefixed_works() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_missing_task_returns_404() {
     let state = test_state();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/tasks/nonexistent-task:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -253,7 +252,7 @@ async fn subscribe_missing_task_returns_404() {
     let resp = router.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), 404);
 
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let details = json["error"]["details"].as_array().unwrap();
     assert_eq!(details[0]["reason"], "TASK_NOT_FOUND");
@@ -265,19 +264,19 @@ async fn subscribe_terminal_task_returns_error() {
     let state = test_state();
 
     // Create and complete a task via normal send
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
         .body(Body::from(send_message_body("sse-sub-term", "complete")))
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let task_id = json["task"]["id"].as_str().unwrap();
 
     // Subscribe to the completed task — should error
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!("/tasks/{task_id}:subscribe"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -288,7 +287,7 @@ async fn subscribe_terminal_task_returns_error() {
         400,
         "Subscribe to terminal task should return 400 (UnsupportedOperationError)"
     );
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         json["error"]["details"][0]["reason"],
@@ -302,19 +301,19 @@ async fn subscribe_tenant_scoped_missing_returns_404() {
     let state = test_state();
 
     // Create task under "acme"
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/acme/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
         .body(Body::from(send_message_body("sse-sub-ts", "tenant task")))
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let task_id = json["task"]["id"].as_str().unwrap();
 
     // Subscribe under wrong tenant — should 404
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!("/other/tasks/{task_id}:subscribe"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -379,7 +378,7 @@ async fn subscribe_non_terminal_task_returns_sse_opening_with_task_snapshot() {
 
     // Subscribe — should return 200 + text/event-stream opening with
     // the snapshot. The router is kept alive so the server state is.
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/tasks/sub-happy-1:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -468,13 +467,13 @@ impl A2aEventStore for FailingEventReads {
     }
 }
 
-fn failing_reads_router() -> axum::Router {
+fn failing_reads_router() -> turul_a2a::A2aHandler {
     let mut state = test_state();
     let storage = InMemoryA2aStorage::new();
     state.task_storage = Arc::new(storage.clone());
     state.atomic_store = Arc::new(storage.clone());
     state.event_store = Arc::new(FailingEventReads { inner: storage });
-    build_router(state)
+    turul_a2a::A2aHandler::new(state)
 }
 
 /// The error the failing read surfaces as.

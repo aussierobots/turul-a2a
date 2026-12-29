@@ -79,14 +79,14 @@ tonic-build = "0.14"
 
 # Internal
 # HTTP server
-axum = { version = "0.8", features = ["json"] }
 futures = "0.3"
 event-listener = "5.4"
 tokio-stream = { version = "0.1", features = ["sync"] }
-tokio-util = "0.7"
 tower = "0.5"
 hyper = "1"
 http = "1"
+percent-encoding = "2.3"
+serde_urlencoded = "0.7"
 http-body-util = "0.1"
 
 # Runtime and transport. Not on crates.io yet: scripts/fetch-turul.sh checks out the revisions in ci/*.rev.

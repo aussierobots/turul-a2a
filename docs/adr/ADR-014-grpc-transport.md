@@ -850,3 +850,4 @@ theirs. Opt-in is the correct posture for both.
 - 2026-10-22 — §2.3 item 6: a storage error after a stream opened ends it with one error item encoded per binding — HTTP+SSE an AIP-193 `{"error": …}` frame, JSON-RPC an error response with the request id, gRPC a `Status` — instead of closing the SSE streams silently.
 - 2026-10-22 — Send-target resolution: a follow-up to a SUBMITTED or WORKING task is `UnsupportedOperation` (was `InvalidRequest`), consistent with the in-flight-executor refusal; accepting such messages is optional in the spec.
 - 2026-12-29 — §2.2: the MSRV note refers to the workspace `rust-version` instead of a stale number. No contract change.
+- 2026-12-29 — `A2aServer::into_tonic_router` and `into_routers` are replaced by `grpc_router()` and `handler()` over one shared server state. The auth stack on gRPC is unchanged.

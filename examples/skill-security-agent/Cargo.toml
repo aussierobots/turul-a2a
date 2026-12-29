@@ -16,7 +16,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 turul-rt-tokio = { workspace = true }
-axum = { workspace = true }
-http-body-util = { workspace = true }
+turul-http = { workspace = true }
+turul-rt-core = { workspace = true }
 serde_json = { workspace = true }
-tower = { workspace = true, features = ["util"] }

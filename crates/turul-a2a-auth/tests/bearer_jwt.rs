@@ -3,22 +3,46 @@
 //! JWKS document served on a loopback port. No key material is stored in
 //! the repository.
 
+#[path = "../../turul-a2a/tests/common/oneshot.rs"]
+mod common;
+
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use http_body_util::BodyExt;
+use common::Oneshot as _;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-use turul_a2a::middleware::{
-    A2aMiddleware, AuthFailureKind, AuthLayer, MiddlewareError, MiddlewareStack, RequestContext,
-};
+use turul_a2a::error::A2aError;
+use turul_a2a::executor::{AgentExecutor, ExecutionContext};
+use turul_a2a::middleware::{A2aMiddleware, AuthFailureKind, MiddlewareError, RequestContext};
+use turul_a2a::server::A2aServer;
 use turul_a2a_auth::BearerMiddleware;
+use turul_a2a_types::{Message, Task};
+use turul_http::{Body, Request, Response};
 use turul_jwt_validator::JwtValidator;
+use turul_rt::net::Net;
+
+struct Unused;
+
+#[async_trait::async_trait]
+impl AgentExecutor for Unused {
+    async fn execute(
+        &self,
+        _task: &mut Task,
+        _message: &Message,
+        _ctx: &ExecutionContext,
+    ) -> Result<(), A2aError> {
+        unreachable!("these requests only list tasks")
+    }
+
+    fn agent_card(&self) -> turul_a2a_proto::AgentCard {
+        turul_a2a_proto::AgentCard::default()
+    }
+}
 
 const KID: &str = "test-key";
 const ISSUER: &str = "https://issuer.test";
@@ -28,7 +52,7 @@ const AUDIENCE: &str = "a2a-test";
 struct Issuer {
     signing_key: EncodingKey,
     jwks_uri: String,
-    _server: tokio::task::JoinHandle<()>,
+    _server: turul_http::hyper::Server,
 }
 
 fn generate_signing_key() -> (EncodingKey, Value) {
@@ -57,23 +81,27 @@ impl Issuer {
         let (signing_key, mut jwk) = generate_signing_key();
         jwk["alg"] = alg.into();
         let jwks = json!({ "keys": [jwk] });
-        let app = axum::Router::new().route(
-            "/jwks",
-            axum::routing::get(move || {
-                let jwks = jwks.clone();
-                async move { axum::Json(jwks) }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let serve = move |_request: Request<Body>, _cx: turul_http::RequestContext| {
+            let mut response = Response::new(Body::from(jwks.to_string()));
+            response.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+            async move { response }
+        };
+        let listener = Net::current()
+            .expect("a runtime")
+            .bind(([127, 0, 0, 1], 0).into())
             .await
             .expect("bind JWKS listener");
-        let addr = listener.local_addr().expect("JWKS addr");
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.expect("JWKS server");
-        });
+        let server = turul_http::hyper::Server::builder()
+            .listener(listener)
+            .handler(serve)
+            .build()
+            .expect("JWKS server");
         Self {
             signing_key,
-            jwks_uri: format!("http://{addr}/jwks"),
+            jwks_uri: format!("http://{}/jwks", server.local_addr()),
             _server: server,
         }
     }
@@ -331,21 +359,23 @@ async fn required_scopes_are_enforced() {
     assert_eq!(ctx.identity.owner(), "alice");
 }
 
-/// The wire surface end to end: Bearer middleware behind the auth layer.
-async fn call_through_auth_layer(
+/// The wire surface end to end: Bearer middleware on a server.
+async fn call_through_server(
     mw: BearerMiddleware,
     token: Option<&str>,
 ) -> (u16, Option<String>, Value) {
-    let stack = Arc::new(MiddlewareStack::new(vec![Arc::new(mw)]));
-    let router = axum::Router::new()
-        .route("/tasks", axum::routing::get(|| async { "ok" }))
-        .layer(AuthLayer::new(stack));
-    let mut req = http::Request::get("/tasks");
+    let router = A2aServer::builder()
+        .executor(Unused)
+        .middleware(Arc::new(mw))
+        .build()
+        .expect("server build")
+        .handler();
+    let mut req = http::Request::get("/tasks").header("a2a-version", "1.0");
     if let Some(t) = token {
         req = req.header(http::header::AUTHORIZATION, format!("Bearer {t}"));
     }
     let resp = router
-        .oneshot(req.body(axum::body::Body::empty()).unwrap())
+        .oneshot(req.body(Body::empty()).unwrap())
         .await
         .unwrap();
     let status = resp.status().as_u16();
@@ -353,7 +383,7 @@ async fn call_through_auth_layer(
         .headers()
         .get(http::header::WWW_AUTHENTICATE)
         .map(|v| v.to_str().unwrap().to_string());
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, challenge, body)
 }
@@ -364,7 +394,7 @@ async fn wire_insufficient_scope_is_403_with_body_and_challenge() {
     let mw =
         BearerMiddleware::new(issuer.validator()).with_required_scopes(vec!["a2a.write".into()]);
     let token = issuer.sign(&claims("alice", json!({"scope": "a2a.read"})));
-    let (status, challenge, body) = call_through_auth_layer(mw, Some(&token)).await;
+    let (status, challenge, body) = call_through_server(mw, Some(&token)).await;
     assert_eq!(status, 403);
     assert_eq!(
         body["error"]["details"][0]["reason"], "INSUFFICIENT_SCOPE",
@@ -386,7 +416,7 @@ async fn wire_insufficient_scope_is_403_with_body_and_challenge() {
 async fn wire_missing_token_is_401_bare_challenge() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
-    let (status, challenge, body) = call_through_auth_layer(mw, None).await;
+    let (status, challenge, body) = call_through_server(mw, None).await;
     assert_eq!(status, 401);
     assert_eq!(
         body["error"]["details"][0]["reason"], "MISSING_CREDENTIAL",
@@ -409,7 +439,7 @@ async fn wire_expired_token_is_401_invalid_token_without_description() {
         "alice",
         json!({"exp": now() - 3600, "iat": now() - 7200}),
     ));
-    let (status, challenge, body) = call_through_auth_layer(mw, Some(&token)).await;
+    let (status, challenge, body) = call_through_server(mw, Some(&token)).await;
     assert_eq!(status, 401);
     assert_eq!(
         body["error"]["details"][0]["reason"], "INVALID_TOKEN",
@@ -432,7 +462,7 @@ async fn wire_valid_token_reaches_handler() {
     let issuer = Issuer::start().await;
     let mw = BearerMiddleware::new(issuer.validator());
     let token = issuer.sign(&claims("alice", json!({})));
-    let (status, challenge, _) = call_through_auth_layer(mw, Some(&token)).await;
+    let (status, challenge, _) = call_through_server(mw, Some(&token)).await;
     assert_eq!(status, 200);
     assert_eq!(challenge, None);
 }

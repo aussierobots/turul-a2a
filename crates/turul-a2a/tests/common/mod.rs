@@ -10,9 +10,9 @@
 
 use std::time::Duration;
 
-use axum::body::Body;
 use http_body_util::BodyExt;
 use serde_json::Value;
+use turul_http::Body;
 
 /// What an SSE body delivered within the wait.
 #[derive(Debug)]
@@ -178,3 +178,7 @@ pub fn service() -> turul_a2a::server::Service {
     std::mem::forget(scope);
     service
 }
+
+mod oneshot;
+#[allow(unused_imports)]
+pub use oneshot::Oneshot;

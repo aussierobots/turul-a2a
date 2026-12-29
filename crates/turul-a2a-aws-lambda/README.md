@@ -1,7 +1,7 @@
 # turul-a2a-aws-lambda
 
 AWS Lambda adapter for the `turul-a2a` server framework — a thin wrapper
-over the same `axum::Router` used in binary deployments.
+over the same request handler used in binary deployments.
 
 - Request/response transport (HTTP + JSON-RPC).
 - Streaming (SSE) verified end-to-end via `cargo-lambda`.

@@ -12,10 +12,9 @@
 //!    `task`, holding the terminal Task — sent as
 //!    `application/a2a+json` (A2A v1.0.1 §4.3.3).
 //!
-//! Both spawned servers (the A2A agent and the receiver) keep their
-//! JoinHandles and abort at test end — no leaked listening sockets.
+//! Both spawned servers (the A2A agent and the receiver) are stopped
+//! at test end — no leaked listening sockets.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use callback_agent::{CallbackExecutor, ReceivedWebhook, TOKEN_HEADER, spawn_webhook_receiver};
@@ -36,42 +35,34 @@ fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
 const TEST_TOKEN: &str = "smoke-secret-correct";
 const WRONG_TOKEN: &str = "smoke-secret-wrong";
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
-}
-
-async fn tokio_listener(std_listener: TcpListener) -> tokio::net::TcpListener {
-    tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener")
-}
-
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn terminal_fires_webhook_and_token_is_validated() {
     // Receiver listens on a random port; we feed the correct token
     // to it, so only correctly-signed deliveries pass the header
     // check.
-    let (receiver_std, receiver_port) = reserve_port();
+    let receiver_listener = Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind receiver");
     let (tx, mut rx) = mpsc::unbounded_channel::<ReceivedWebhook>();
-    let receiver_handle =
-        spawn_webhook_receiver(tokio_listener(receiver_std).await, tx, TEST_TOKEN);
+    let receiver = spawn_webhook_receiver(receiver_listener, tx, TEST_TOKEN).expect("receiver");
+    let receiver_port = receiver.local_addr().port();
 
     // Agent server with push delivery wired, on another random port.
-    let (agent_std, agent_port) = reserve_port();
-    let agent_listener = tokio_listener(agent_std).await;
     let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
     let server = A2aServer::builder()
         .executor(CallbackExecutor { delay_ms: 500 })
         .storage(storage.clone())
         .push_delivery_store(storage)
         .allow_insecure_push_urls(true)
-        .bind(([127, 0, 0, 1], agent_port))
+        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build agent server");
-    let router = server.into_router();
+    let bound = server.bind().await.expect("bind ephemeral port");
+    let agent_port = bound.local_addr().port();
     let agent_handle = tokio::spawn(async move {
-        let _ = axum::serve(agent_listener, router).await;
+        let _ = bound.run().await;
     });
 
     let client = A2aClient::new(format!("http://127.0.0.1:{agent_port}"), http());
@@ -191,7 +182,6 @@ async fn terminal_fires_webhook_and_token_is_validated() {
     );
 
     agent_handle.abort();
-    receiver_handle.abort();
+    drop(receiver);
     let _ = agent_handle.await;
-    let _ = receiver_handle.await;
 }

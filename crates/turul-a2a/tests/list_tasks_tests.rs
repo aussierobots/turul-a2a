@@ -16,10 +16,9 @@ mod common;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -74,17 +73,17 @@ impl AgentExecutor for ArtifactAgent {
     }
 }
 
-fn router_on(storage: InMemoryA2aStorage) -> axum::Router {
+fn router_on(storage: InMemoryA2aStorage) -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(ArtifactAgent)
         .storage(storage)
         .build()
         .expect("server build")
-        .into_router()
+        .handler()
 }
 
 async fn http_call(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<serde_json::Value>,
@@ -104,14 +103,14 @@ async fn http_call(
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
     )
 }
 
-async fn jsonrpc(router: axum::Router, params: serde_json::Value) -> serde_json::Value {
+async fn jsonrpc(router: turul_a2a::A2aHandler, params: serde_json::Value) -> serde_json::Value {
     let body = serde_json::json!({
         "jsonrpc": "2.0", "method": "ListTasks", "params": params, "id": 1,
     });
@@ -121,7 +120,7 @@ async fn jsonrpc(router: axum::Router, params: serde_json::Value) -> serde_json:
 }
 
 /// Send one message over HTTP; returns the completed task.
-async fn send(router: axum::Router, message_id: &str) -> serde_json::Value {
+async fn send(router: turul_a2a::A2aHandler, message_id: &str) -> serde_json::Value {
     let (status, body) = http_call(
         router,
         Method::POST,
@@ -162,7 +161,7 @@ fn status_time(task: &serde_json::Value) -> chrono::DateTime<chrono::Utc> {
 /// task's status time is strictly later. Two back-to-back sends can
 /// otherwise share a timestamp.
 async fn send_after(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     message_id: &str,
     prev: &serde_json::Value,
 ) -> serde_json::Value {
@@ -301,7 +300,7 @@ mod grpc {
 
     /// An HTTP router and a gRPC client over one shared storage.
     async fn dual() -> (
-        axum::Router,
+        turul_a2a::A2aHandler,
         A2aServiceClient<common::VersionedChannel>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -314,7 +313,7 @@ mod grpc {
             .storage(storage)
             .build()
             .expect("grpc build")
-            .into_tonic_router();
+            .grpc_router();
         let handle = tokio::spawn(async move {
             let _ = tonic_router
                 .serve_with_incoming(TcpListenerStream::new(listener))

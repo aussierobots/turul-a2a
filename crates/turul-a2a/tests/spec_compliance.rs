@@ -43,7 +43,7 @@
 //!   (HTTP, AIP-193) or `error.data` (JSON-RPC 2.0) — spec §5.4,
 //!   §9.5, §11.6.
 //!
-//! The tests stand up a single `A2aServer` router via `into_router()`
+//! The tests stand up a single `A2aServer` handler
 //! so the compliance harness is hermetic — no external ports, no
 //! wiremock. Push-notification *delivery* wire mechanics are out of
 //! scope here and are covered by `push_dispatcher_server_tests.rs`;
@@ -54,10 +54,9 @@ mod common;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -133,13 +132,13 @@ impl AgentExecutor for ComplianceAgent {
     }
 }
 
-fn compliance_router() -> axum::Router {
+fn compliance_router() -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(ComplianceAgent)
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("server build")
-        .into_router()
+        .handler()
 }
 
 fn http_send_body(message_id: &str, text: &str) -> String {
@@ -154,7 +153,7 @@ fn http_send_body(message_id: &str, text: &str) -> String {
 }
 
 async fn http_call(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<String>,
@@ -172,7 +171,7 @@ async fn http_call(
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
     (status, headers, json)
 }
@@ -188,7 +187,7 @@ fn jsonrpc_body(method: &str, params: serde_json::Value, id: i64) -> String {
 }
 
 async fn jsonrpc_call(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     method: &str,
     params: serde_json::Value,
     id: i64,
@@ -789,7 +788,7 @@ async fn a2a_version_missing_rejected_with_400_strict() {
         400,
         "default (strict) build MUST reject missing A2A-Version with 400"
     );
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_has_error_info(&body, ErrorSlot::HttpDetails, "VERSION_NOT_SUPPORTED");
 }
@@ -829,7 +828,7 @@ async fn a2a_version_unsupported_value_always_rejected() {
         "unsupported A2A-Version must always be rejected with 400 \
          regardless of compat feature"
     );
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_has_error_info(&body, ErrorSlot::HttpDetails, "VERSION_NOT_SUPPORTED");
 }
@@ -964,13 +963,13 @@ fn skill_security_card(description: &str) -> turul_a2a_proto::AgentCard {
     }
 }
 
-fn skill_security_compliance_router() -> axum::Router {
+fn skill_security_compliance_router() -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(SkillSecurityRoundtripExecutor)
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("skill-security round-trip server build")
-        .into_router()
+        .handler()
 }
 
 /// Canonicalize a JSON `skills[0].securityRequirements` array so
@@ -1065,7 +1064,7 @@ mod skill_security_grpc_roundtrip {
 
     /// One server: the HTTP router, and gRPC served on the returned
     /// address.
-    async fn spawn_grpc() -> (axum::Router, SocketAddr, JoinHandle<()>) {
+    async fn spawn_grpc() -> (turul_a2a::A2aHandler, SocketAddr, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local_addr");
         let server = A2aServer::builder()
@@ -1074,7 +1073,7 @@ mod skill_security_grpc_roundtrip {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("server build");
-        let (http_router, grpc_router) = server.into_routers();
+        let (http_router, grpc_router) = (server.handler(), server.grpc_router());
         let handle = tokio::spawn(async move {
             let _ = grpc_router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -1297,7 +1296,7 @@ mod grpc_parity {
     /// One compliance `A2aServer` serving HTTP + JSON-RPC (the returned
     /// router) and gRPC (on the returned address) over one shared
     /// state. The caller holds the join handle for the test's lifetime.
-    async fn dual_transport_harness() -> (axum::Router, SocketAddr, JoinHandle<()>) {
+    async fn dual_transport_harness() -> (turul_a2a::A2aHandler, SocketAddr, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind ephemeral port");
@@ -1308,7 +1307,7 @@ mod grpc_parity {
             .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("compliance server");
-        let (http_router, grpc_router) = server.into_routers();
+        let (http_router, grpc_router) = (server.handler(), server.grpc_router());
         let handle = tokio::spawn(async move {
             let _ = grpc_router
                 .serve_with_incoming(TcpListenerStream::new(listener))

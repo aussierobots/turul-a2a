@@ -106,12 +106,10 @@ async fn start_server(executor: impl AgentExecutor + 'static) -> String {
         .build()
         .unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let router = server.into_router();
-
+    let bound = server.bind().await.unwrap();
+    let addr = bound.local_addr();
     tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
+        bound.run().await.unwrap();
     });
 
     let url = format!("http://{addr}");
@@ -157,12 +155,10 @@ async fn start_server_with_api_key(
         .build()
         .unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let router = server.into_router();
-
+    let bound = server.bind().await.unwrap();
+    let addr = bound.local_addr();
     tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
+        bound.run().await.unwrap();
     });
 
     let url = format!("http://{addr}");

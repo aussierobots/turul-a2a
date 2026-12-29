@@ -17,12 +17,14 @@ use turul_rt_core::TaskScope;
 
 use crate::error::A2aError;
 use crate::executor::AgentExecutor;
+use crate::http::A2aHandler;
 use crate::middleware::{A2aMiddleware, MiddlewareStack, SecurityContribution};
-use crate::router::{AppState, build_router};
+use crate::router::AppState;
 use crate::storage::{
     A2aAtomicStore, A2aPushNotificationStorage, A2aTaskStorage, InMemoryA2aStorage,
 };
 use crate::streaming::TaskEventBroker;
+use turul_http::{Acceptor, Handler};
 
 // ---------------------------------------------------------------------------
 // Runtime configuration
@@ -195,6 +197,20 @@ impl Default for RuntimeConfig {
     }
 }
 
+/// The HTTP settings when none are given: a request may run as long as a blocking send may,
+/// with 10 s to spare, so that the send answers before it is cut off.
+#[allow(clippy::field_reassign_with_default)] // `Config` is non-exhaustive
+fn default_http_config(runtime: &RuntimeConfig) -> turul_http::hyper::Config {
+    let mut config = turul_http::hyper::Config::default();
+    config.request_timeout = Some(
+        runtime
+            .blocking_task_timeout
+            .saturating_add(runtime.timeout_abort_grace)
+            .saturating_add(Duration::from_secs(10)),
+    );
+    config
+}
+
 /// Builder for configuring and running an A2A server.
 pub struct A2aServerBuilder {
     executor: Option<Arc<dyn AgentExecutor>>,
@@ -208,6 +224,9 @@ pub struct A2aServerBuilder {
     middleware: Vec<Arc<dyn A2aMiddleware>>,
     runtime_config: RuntimeConfig,
     outbound_url_validator: Option<crate::push::ssrf::OutboundUrlValidator>,
+    routes: Vec<(String, Arc<dyn Handler>)>,
+    max_request_bytes: usize,
+    http_config: Option<turul_http::hyper::Config>,
 }
 
 impl A2aServerBuilder {
@@ -225,7 +244,30 @@ impl A2aServerBuilder {
             middleware: vec![],
             runtime_config: RuntimeConfig::default(),
             outbound_url_validator: None,
+            routes: Vec::new(),
+            max_request_bytes: crate::http::DEFAULT_MAX_REQUEST_BYTES,
+            http_config: None,
         }
+    }
+
+    /// Serve `handler` at exactly `path`, ahead of the protocol's own routes. It gets the
+    /// request as it arrived: no version check and no authentication. `build()` refuses a path
+    /// that does not begin with `/`, that is already registered, or that the protocol owns.
+    pub fn route(mut self, path: impl Into<String>, handler: impl Handler) -> Self {
+        self.routes.push((path.into(), Arc::new(handler)));
+        self
+    }
+
+    /// The largest request body accepted on the protocol's routes. 2 MiB unless set.
+    pub fn max_request_bytes(mut self, limit: usize) -> Self {
+        self.max_request_bytes = limit;
+        self
+    }
+
+    /// Settings of the HTTP server that [`A2aServer::serve`] and [`A2aServer::run`] start.
+    pub fn http_config(mut self, config: turul_http::hyper::Config) -> Self {
+        self.http_config = Some(config);
+        self
     }
 
     // -----------------------------------------------------------------
@@ -669,6 +711,7 @@ impl A2aServerBuilder {
                 "maintenance interval must be greater than zero".into(),
             ));
         }
+        check_routes(&self.routes)?;
         let runtime = turul_rt_core::RuntimeHandle::try_current().ok_or_else(|| {
             A2aError::Internal("call build() from within a turul-rt runtime".into())
         })?;
@@ -823,6 +866,16 @@ impl A2aServerBuilder {
             validate_card_security_references(&extended_materialized, "extended_agent_card")?;
         }
 
+        let mut http_config = self
+            .http_config
+            .unwrap_or_else(|| default_http_config(&self.runtime_config));
+        // The handler holds protocol requests to `max_request_bytes`; the transport must
+        // not refuse them first.
+        http_config.limits.max_body_bytes = http_config
+            .limits
+            .max_body_bytes
+            .max(self.max_request_bytes);
+
         let state = AppState {
             executor,
             task_storage,
@@ -846,9 +899,12 @@ impl A2aServerBuilder {
 
         Ok(A2aServer {
             state,
-            scope: Some(scope),
+            scope: Arc::new(scope),
             merged_security: merged,
             bind_addr: self.bind_addr,
+            routes: self.routes,
+            max_request_bytes: self.max_request_bytes,
+            http_config,
         })
     }
 }
@@ -1155,9 +1211,12 @@ fn schemes_equivalent(
 /// A configured A2A server ready to run.
 pub struct A2aServer {
     state: AppState,
-    /// Everything the server runs in the background. `None` once a router has been made from
-    /// the server: the work then runs for as long as the runtime does.
-    scope: Option<TaskScope>,
+    /// Everything the server runs in the background. Shared with whatever serves the server,
+    /// so the work lasts as long as either does.
+    scope: Arc<TaskScope>,
+    routes: Vec<(String, Arc<dyn Handler>)>,
+    max_request_bytes: usize,
+    http_config: turul_http::hyper::Config,
     merged_security: SecurityContribution,
     bind_addr: SocketAddr,
 }
@@ -1168,91 +1227,60 @@ impl A2aServer {
         A2aServerBuilder::new()
     }
 
-    /// Build the axum router — useful for testing.
-    /// Augments the AgentCard with merged security contributions.
-    pub fn into_router(self) -> axum::Router {
-        let (state, _) = self.detached().into_augmented_state();
-        build_router(state)
+    /// The server's HTTP surface, to mount on any host or to call in a test. The card it
+    /// serves includes what the middleware contributes to security.
+    pub fn handler(&self) -> A2aHandler {
+        A2aHandler::assemble(
+            self.augmented_state().0,
+            self.routes.clone(),
+            self.max_request_bytes,
+            Some(Arc::clone(&self.scope)),
+        )
     }
 
-    /// Build the tonic gRPC router with the Tower auth stack already
-    /// layered.
+    /// The tonic gRPC router with the Tower auth stack already layered. It shares storage, the
+    /// event broker and the in-flight executor registry with [`Self::handler`], so a turn
+    /// started on one transport is visible to the other.
     ///
-    /// The returned `tonic::transport::server::Router` always applies
-    /// the same [`MiddlewareStack`] as the HTTP path. A raw
-    /// unauthenticated service accessor is
-    /// deliberately not exposed — returning the inner service would
-    /// permit adopters to compose it into a custom tonic server
-    /// without the auth layer and silently bypass authentication.
+    /// The returned router always applies the same [`MiddlewareStack`] as the HTTP path. A raw
+    /// unauthenticated service accessor is deliberately not exposed — returning the inner
+    /// service would permit adopters to compose it into a custom tonic server without the auth
+    /// layer and silently bypass authentication.
     #[cfg(feature = "grpc")]
-    pub fn into_tonic_router(self) -> crate::grpc::LayeredGrpcRouter {
-        let (state, _) = self.detached().into_augmented_state();
+    pub fn grpc_router(&self) -> crate::grpc::LayeredGrpcRouter {
+        let (state, _) = self.augmented_state();
         let middleware_stack = state.middleware_stack.clone();
-        crate::grpc::make_grpc_router(state, middleware_stack)
+        crate::grpc::make_owning_grpc_router(state, middleware_stack, Arc::clone(&self.scope))
     }
 
-    /// Build the HTTP router and the tonic gRPC router over one shared
-    /// server state, for serving both transports from one process.
+    /// Serve HTTP on `acceptor`, which is any listener or a TLS listener. Serving stops when
+    /// the returned value is dropped.
     ///
-    /// Both routers share storage, the event broker and the in-flight
-    /// executor registry, so a turn started on one transport is visible
-    /// to the other (a follow-up sent over gRPC while an HTTP-started
-    /// executor is still running is refused). Calling `into_router` and
-    /// `into_tonic_router` on two separately built servers would give
-    /// each transport its own registry and broker.
-    #[cfg(feature = "grpc")]
-    pub fn into_routers(self) -> (axum::Router, crate::grpc::LayeredGrpcRouter) {
-        let (state, _) = self.detached().into_augmented_state();
-        let middleware_stack = state.middleware_stack.clone();
-        let http = build_router(state.clone());
-        let grpc = crate::grpc::make_grpc_router(state, middleware_stack);
-        (http, grpc)
+    /// # Errors
+    ///
+    /// Returns `A2aError::Internal` when the HTTP server cannot start.
+    pub fn serve(self, acceptor: impl Acceptor) -> Result<RunningA2aServer, A2aError> {
+        let server = turul_http::hyper::Server::builder()
+            .listener(acceptor)
+            .handler(self.handler())
+            .config(self.http_config)
+            .build()
+            .map_err(|e| A2aError::Internal(format!("Failed to start serving: {e}")))?;
+        Ok(RunningA2aServer { server })
     }
 
-    /// Leave the background work running after the server value is gone.
-    fn detached(mut self) -> Self {
-        // A scope cancels its tasks when dropped, so it is never dropped.
-        std::mem::forget(self.scope.take());
-        self
-    }
-
-    /// Produce the `AppState` that `into_router` would mount, plus a flag
-    /// indicating whether security augmentation was applied. Exposed to
-    /// tests so they can assert post-augmentation invariants (e.g., that
-    /// `push_delivery_store` survives the auth rebuild) without going
-    /// through an HTTP round-trip.
-    pub(crate) fn into_augmented_state(self) -> (AppState, bool) {
+    /// A copy of the state with the middleware's security contributions on the agent card,
+    /// and whether there were any.
+    pub(crate) fn augmented_state(&self) -> (AppState, bool) {
+        let mut state = self.state.clone();
         if self.merged_security.is_empty() {
-            return (self.state, false);
+            return (state, false);
         }
-
-        let wrapped = SecurityAugmentedExecutor {
-            inner: self.state.executor.clone(),
-            security: self.merged_security,
-        };
-
-        let augmented = AppState {
-            executor: Arc::new(wrapped),
-            task_storage: self.state.task_storage,
-            push_storage: self.state.push_storage,
-            event_store: self.state.event_store,
-            atomic_store: self.state.atomic_store,
-            event_broker: self.state.event_broker,
-            middleware_stack: self.state.middleware_stack,
-            runtime_config: self.state.runtime_config,
-            in_flight: self.state.in_flight,
-            cancellation_supervisor: self.state.cancellation_supervisor,
-            // Preserve both the push claim store and the dispatcher
-            // through security augmentation. Dropping either would
-            // silently disable push delivery for every auth-gated
-            // deployment.
-            push_delivery_store: self.state.push_delivery_store,
-            push_dispatcher: self.state.push_dispatcher,
-            service: self.state.service,
-            durable_executor_queue: self.state.durable_executor_queue,
-        };
-
-        (augmented, true)
+        state.executor = Arc::new(SecurityAugmentedExecutor {
+            inner: state.executor,
+            security: self.merged_security.clone(),
+        });
+        (state, true)
     }
 
     /// Bind the configured address without serving yet.
@@ -1267,12 +1295,13 @@ impl A2aServer {
     ///
     /// Returns `A2aError::Internal` when the address cannot be bound.
     pub async fn bind(self) -> Result<BoundA2aServer, A2aError> {
-        let listener = tokio::net::TcpListener::bind(self.bind_addr)
+        let bind_error = |e: std::io::Error| A2aError::Internal(format!("Failed to bind: {e}"));
+        let listener = turul_rt::net::Net::current()
+            .map_err(bind_error)?
+            .bind(self.bind_addr)
             .await
-            .map_err(|e| A2aError::Internal(format!("Failed to bind: {e}")))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| A2aError::Internal(format!("Failed to read bound address: {e}")))?;
+            .map_err(bind_error)?;
+        let local_addr = listener.local_addr().map_err(bind_error)?;
         tracing::info!("A2A server listening on {}", local_addr);
         Ok(BoundA2aServer {
             server: self,
@@ -1290,20 +1319,13 @@ impl A2aServer {
     pub async fn run(self) -> Result<(), A2aError> {
         self.bind().await?.run().await
     }
-
-    /// Serve on an already-bound listener until the server exits.
-    async fn serve(self, listener: tokio::net::TcpListener) -> Result<(), A2aError> {
-        axum::serve(listener, self.into_router())
-            .await
-            .map_err(|e| A2aError::Internal(format!("Server error: {e}")))
-    }
 }
 
 /// An [`A2aServer`] that holds its listening socket but is not serving
 /// yet, returned by [`A2aServer::bind`].
 pub struct BoundA2aServer {
     server: A2aServer,
-    listener: tokio::net::TcpListener,
+    listener: turul_rt::net::TcpListener,
     local_addr: SocketAddr,
 }
 
@@ -1319,8 +1341,50 @@ impl BoundA2aServer {
     ///
     /// Returns `A2aError::Internal` when serving fails.
     pub async fn run(self) -> Result<(), A2aError> {
-        self.server.serve(self.listener).await
+        let error = self.server.serve(self.listener)?.failed().await;
+        Err(A2aError::Internal(format!("Server error: {error}")))
     }
+}
+
+/// A server that is serving. Dropping it stops it at once.
+pub struct RunningA2aServer {
+    server: turul_http::hyper::Server,
+}
+
+impl RunningA2aServer {
+    /// The address being served.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.server.local_addr()
+    }
+
+    /// Resolves with the error that stopped the server from accepting, which only a fatal
+    /// accept error does.
+    pub async fn failed(&mut self) -> std::io::Error {
+        self.server.failed().await
+    }
+}
+
+/// A custom route may not shadow the protocol, and each path has one handler.
+fn check_routes(routes: &[(String, Arc<dyn Handler>)]) -> Result<(), A2aError> {
+    let mut seen = std::collections::HashSet::new();
+    for (path, _) in routes {
+        let refuse = |why: &str| Err(A2aError::Internal(format!("custom route `{path}` {why}")));
+        if !path.starts_with('/') {
+            return refuse("must begin with `/`");
+        }
+        if !seen.insert(path) {
+            return refuse("is registered twice");
+        }
+        let owned = [::http::Method::GET, ::http::Method::POST]
+            .iter()
+            .any(|method| {
+                crate::http::routes::find(method, path) != crate::http::routes::Route::NotFound
+            });
+        if owned {
+            return refuse("is a path of the protocol");
+        }
+    }
+    Ok(())
 }
 
 /// Wraps an executor to augment its agent card with merged security contributions.
@@ -1390,7 +1454,7 @@ mod tests {
             .executor(DummyExecutor)
             .build()
             .unwrap();
-        let _ = server.into_router();
+        let _ = server.handler();
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -1404,7 +1468,7 @@ mod tests {
             .bind(([127, 0, 0, 1], 8080))
             .build()
             .unwrap();
-        let _ = server.into_router();
+        let _ = server.handler();
     }
 
     /// Fake event store with a different backend_name for mismatch testing.
@@ -1830,8 +1894,22 @@ mod tests {
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn the_http_limits_follow_the_server_settings() {
+        let server = A2aServer::builder()
+            .executor(DummyExecutor)
+            .blocking_task_timeout(Duration::from_secs(120))
+            .timeout_abort_grace(Duration::from_secs(3))
+            .max_request_bytes(16 * 1024 * 1024)
+            .build()
+            .unwrap();
+        let config = server.http_config;
+        assert_eq!(config.request_timeout, Some(Duration::from_secs(133)));
+        assert_eq!(config.limits.max_body_bytes, 16 * 1024 * 1024);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn push_delivery_store_survives_security_augmentation() {
-        // Regression: `into_router`'s rebuilt AppState used to hard-code
+        // Regression: the rebuilt AppState used to hard-code
         // push_delivery_store: None, silently disabling push delivery on
         // every auth-gated deployment. The augmented state must carry the
         // same claim-store Arc the builder installed.
@@ -1846,7 +1924,7 @@ mod tests {
         // Sanity: push_delivery_store is wired pre-augmentation.
         assert!(server.state.push_delivery_store.is_some());
 
-        let (augmented, had_security) = server.into_augmented_state();
+        let (augmented, had_security) = server.augmented_state();
         assert!(
             had_security,
             "ContribMiddleware contributed a scheme — augmentation must run"
@@ -1868,7 +1946,7 @@ mod tests {
             .push_delivery_store(storage)
             .build()
             .expect("build must succeed");
-        let (state, had_security) = server.into_augmented_state();
+        let (state, had_security) = server.augmented_state();
         assert!(!had_security);
         assert!(state.push_delivery_store.is_some());
     }

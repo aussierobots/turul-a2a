@@ -25,14 +25,13 @@ mod common;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task};
 
@@ -101,7 +100,7 @@ fn test_state() -> AppState {
 
 /// Send `body` to `/jsonrpc` and return (status, raw body bytes, parsed JSON).
 async fn call(body: &str) -> (u16, Vec<u8>, serde_json::Value) {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -109,13 +108,7 @@ async fn call(body: &str) -> (u16, Vec<u8>, serde_json::Value) {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap().to_vec();
     let json = if bytes.is_empty() {
         serde_json::Value::Null
     } else {

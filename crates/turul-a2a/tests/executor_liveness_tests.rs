@@ -14,11 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
 use tokio::sync::oneshot;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::A2aServer;
 use turul_a2a::card_builder::AgentCardBuilder;
@@ -475,7 +474,7 @@ fn send_body(task_id: Option<&str>, return_immediately: bool) -> serde_json::Val
 }
 
 async fn request(
-    router: &axum::Router,
+    router: &turul_a2a::A2aHandler,
     method: &str,
     path: &str,
     body: Option<serde_json::Value>,
@@ -489,7 +488,7 @@ async fn request(
         .unwrap();
     let resp = router.clone().oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
@@ -497,7 +496,7 @@ async fn request(
 }
 
 async fn send(
-    router: &axum::Router,
+    router: &turul_a2a::A2aHandler,
     task_id: Option<&str>,
     return_immediately: bool,
 ) -> serde_json::Value {
@@ -644,7 +643,7 @@ async fn lease_is_written_before_working_for_new_task_and_continuation() {
         .executor_lease(Duration::from_secs(60))
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let first = send(&router, None, false).await;
     assert_eq!(first["status"]["state"], "TASK_STATE_INPUT_REQUIRED");
@@ -690,7 +689,7 @@ async fn no_lease_is_written_when_disabled() {
         .cancellation_supervisor(spy.clone())
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let first = send(&router, None, false).await;
     let task_id = first["id"].as_str().unwrap().to_string();
@@ -709,7 +708,7 @@ async fn no_lease_is_written_when_disabled() {
 }
 
 // ---------------------------------------------------------------------------
-// Renewal, served through into_router
+// Renewal, served through handler()
 // ---------------------------------------------------------------------------
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -730,7 +729,7 @@ async fn lease_expiry_advances_while_the_executor_runs_and_stops_after_it_exits(
         .executor_lease(ttl)
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let task = send(&router, None, true).await;
     let task_id = task["id"].as_str().unwrap().to_string();
@@ -783,7 +782,7 @@ async fn lease_is_cleared_when_the_executor_exits_after_raising_input_required()
         .executor_lease(Duration::from_secs(60))
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let task = send(&router, None, false).await;
     assert_eq!(task["status"]["state"], "TASK_STATE_INPUT_REQUIRED");
@@ -809,7 +808,7 @@ async fn aborted_executor_keeps_its_lease_and_the_reaper_fails_the_task() {
         .cancel_abort_grace(Duration::from_millis(20))
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let task = send(&router, None, true).await;
     let task_id = task["id"].as_str().unwrap().to_string();
@@ -854,7 +853,7 @@ async fn continuation_on_a_server_without_the_lease_is_not_failed_by_a_lease_pee
         .executor_lease(ttl)
         .build()
         .unwrap()
-        .into_router();
+        .handler();
     let first = send(&leased, None, false).await;
     let task_id = first["id"].as_str().unwrap().to_string();
     spy.wait_for_clear(&task_id).await;
@@ -865,7 +864,7 @@ async fn continuation_on_a_server_without_the_lease_is_not_failed_by_a_lease_pee
         .storage(storage.clone())
         .build()
         .unwrap()
-        .into_router();
+        .handler();
     let resumed = send(&unleased, Some(&task_id), true).await;
     assert_eq!(resumed["status"]["state"], "TASK_STATE_WORKING");
 
@@ -878,7 +877,7 @@ async fn continuation_on_a_server_without_the_lease_is_not_failed_by_a_lease_pee
 }
 
 // ---------------------------------------------------------------------------
-// Reaper, served through into_router
+// Reaper, served through handler()
 // ---------------------------------------------------------------------------
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
@@ -912,7 +911,7 @@ async fn reaper_fails_expired_lease_task_and_skips_everything_else() {
         .executor_lease(ttl)
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     for id in ["t-working", "t-submitted"] {
         let failed = wait_for_state(&storage, id, TaskState::Failed, Duration::from_secs(5)).await;
@@ -960,7 +959,7 @@ async fn reaper_clears_the_lease_of_the_task_it_fails() {
         .executor_lease(Duration::from_millis(200))
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     wait_for_state(
         &storage,
@@ -995,7 +994,7 @@ async fn peer_never_reaps_a_live_executor_and_fails_a_dead_instances_task() {
             .executor_lease(ttl)
             .build()
             .unwrap()
-            .into_router();
+            .handler();
         send(&router, None, true).await;
         // Keep A's server state alive for the life of the runtime.
         std::future::pending::<()>().await;
@@ -1152,7 +1151,7 @@ async fn idle_sweep_cancels_client_held_tasks_and_retention_then_deletes_them() 
         .idle_task_timeout(IDLE)
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     for id in ["t-input", "t-auth"] {
         let canceled =
@@ -1211,7 +1210,7 @@ async fn without_the_idle_timeout_client_held_tasks_are_kept() {
         .storage(storage.clone())
         .build()
         .unwrap()
-        .into_router();
+        .handler();
     tokio::time::sleep(IDLE * 2).await;
     assert_eq!(
         state_of(&get_task(&storage, "t-input").await),
@@ -1232,7 +1231,7 @@ async fn idle_sweep_aborts_an_executor_still_running_after_its_interrupt() {
         .cancel_abort_grace(Duration::from_millis(100))
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let task = send(&router, None, true).await;
     let task_id = task["id"].as_str().unwrap().to_string();
@@ -1260,7 +1259,7 @@ const STALL: Duration = Duration::from_millis(400);
 fn stall_router(
     executor: impl AgentExecutor + 'static,
     storage: &InMemoryA2aStorage,
-) -> axum::Router {
+) -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(executor)
         .storage(storage.clone())
@@ -1269,7 +1268,7 @@ fn stall_router(
         .blocking_task_timeout(Duration::from_secs(60))
         .build()
         .unwrap()
-        .into_router()
+        .handler()
 }
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
@@ -1394,7 +1393,7 @@ async fn cancelled_executor_is_not_failed_by_the_watchdog() {
         .cancel_abort_grace(STALL * 10)
         .build()
         .unwrap()
-        .into_router();
+        .handler();
 
     let task = send(&router, None, true).await;
     let task_id = task["id"].as_str().unwrap().to_string();
@@ -1444,10 +1443,11 @@ async fn assert_sweeps_after_the_server_is_gone<R>(
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn every_serving_path_runs_the_background_loops() {
-    assert_sweeps_after_the_server_is_gone(|server| server.into_router()).await;
+    assert_sweeps_after_the_server_is_gone(|server| server.handler()).await;
     #[cfg(feature = "grpc")]
     {
-        assert_sweeps_after_the_server_is_gone(|server| server.into_routers()).await;
-        assert_sweeps_after_the_server_is_gone(|server| server.into_tonic_router()).await;
+        assert_sweeps_after_the_server_is_gone(|server| (server.handler(), server.grpc_router()))
+            .await;
+        assert_sweeps_after_the_server_is_gone(|server| server.grpc_router()).await;
     }
 }

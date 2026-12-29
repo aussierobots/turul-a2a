@@ -156,7 +156,7 @@ impl AgentExecutor for SinkDrivenCompleter {
 async fn blocking_send_long_running_sink_driven_completes() {
     let state = make_state(Arc::new(SinkDrivenCompleter { delay_ms: 50 }));
     let start = tokio::time::Instant::now();
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state.clone(),
         "",
         "owner-1",
@@ -245,7 +245,7 @@ impl AgentExecutor for DirectMutationChunkExtender {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_direct_task_mutation_extended_artifact_is_persisted() {
     let state = make_state(Arc::new(DirectMutationChunkExtender));
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state.clone(),
         "",
         "owner-ext",
@@ -279,7 +279,7 @@ async fn blocking_send_direct_task_mutation_extended_artifact_is_persisted() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_direct_task_mutation_still_terminates_via_cas() {
     let state = make_state(Arc::new(DirectMutationCompleter));
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state.clone(),
         "",
         "owner-legacy",
@@ -326,7 +326,7 @@ impl AgentExecutor for ErrReturner {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_executor_err_commits_failed() {
     let state = make_state(Arc::new(ErrReturner));
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state.clone(),
         "",
         "owner-err",
@@ -389,7 +389,7 @@ impl AgentExecutor for PolicyRejecter {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_executor_rejects_via_sink_reject() {
     let state = make_state(Arc::new(PolicyRejecter));
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state.clone(),
         "",
         "owner-r",
@@ -454,7 +454,7 @@ async fn blocking_send_two_deadline_cooperative_returns_canceled() {
     let grace = Duration::from_millis(500);
     let state = fast_timeout_state(Arc::new(CooperativeCancelLoop), soft, grace);
     let start = tokio::time::Instant::now();
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state,
         "",
         "owner-coop",
@@ -537,7 +537,7 @@ async fn blocking_send_two_deadline_abort_fallback_returns_failed() {
     let grace = Duration::from_millis(200);
     let state = fast_timeout_state(Arc::new(IgnoresCancellation), soft, grace);
     let start = tokio::time::Instant::now();
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state,
         "",
         "owner-abort",
@@ -598,7 +598,7 @@ async fn blocking_send_hard_timeout_actually_aborts_executor() {
         Duration::from_millis(150),
     );
 
-    let axum::Json(_v) = core_send_message(
+    let _v = core_send_message(
         state,
         "",
         "owner-abort-probe",
@@ -701,17 +701,16 @@ async fn blocking_send_hard_deadline_loses_cas_to_concurrent_cancel_returns_canc
     });
 
     let task_id = observed_rx.await.expect("soft deadline trips the token");
-    let axum::Json(cancelled) =
-        turul_a2a::router::core_cancel_task(state_b, "", "owner-race", &task_id)
-            .await
-            .expect("cancel on B force-commits CANCELED");
+    let cancelled = turul_a2a::router::core_cancel_task(state_b, "", "owner-race", &task_id)
+        .await
+        .expect("cancel on B force-commits CANCELED");
     assert_eq!(cancelled["status"]["state"], "TASK_STATE_CANCELED");
     assert!(
         start.elapsed() < soft + grace,
         "B's CANCELED lands before A's hard deadline"
     );
 
-    let axum::Json(v) = send
+    let v = send
         .await
         .expect("send task")
         .expect("blocking send returns the persisted terminal");
@@ -778,7 +777,7 @@ impl AgentExecutor for SlowCompleter {
 async fn non_blocking_send_return_immediately_returns_before_terminal() {
     let state = make_state(Arc::new(SlowCompleter));
     let start = tokio::time::Instant::now();
-    let axum::Json(v) = core_send_message(
+    let v = core_send_message(
         state.clone(),
         "",
         "owner-ni",
@@ -863,9 +862,8 @@ impl AgentExecutor for InterruptsAndWaits {
 /// Blocking `SendMessage` over the HTTP+JSON or JSON-RPC binding; returns
 /// the `task` from the response.
 async fn blocking_send_over(state: AppState, jsonrpc: bool) -> serde_json::Value {
-    use axum::body::Body;
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
+    use common::Oneshot as _;
+    use turul_http::Body;
 
     let send: serde_json::Value = serde_json::from_str(&send_request_body("help")).unwrap();
     let (path, body) = if jsonrpc {
@@ -881,12 +879,12 @@ async fn blocking_send_over(state: AppState, jsonrpc: bool) -> serde_json::Value
         .header("a2a-version", "1.0")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let resp = turul_a2a::router::build_router(state)
+    let resp = turul_a2a::A2aHandler::new(state)
         .oneshot(req)
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let response = if jsonrpc { &v["result"] } else { &v };
     response
@@ -1027,8 +1025,8 @@ async fn interrupt_raised_through_sink_survives_executor_return_on_blocking_send
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn interrupt_raised_through_sink_survives_executor_return_on_streaming_send() {
-    use axum::body::Body;
-    use tower::ServiceExt;
+    use common::Oneshot as _;
+    use turul_http::Body;
 
     for interrupted in [TaskState::InputRequired, TaskState::AuthRequired] {
         for jsonrpc in [false, true] {
@@ -1047,7 +1045,7 @@ async fn interrupt_raised_through_sink_survives_executor_return_on_streaming_sen
                 .header("a2a-version", "1.0")
                 .body(Body::from(body.to_string()))
                 .unwrap();
-            let resp = turul_a2a::router::build_router(state.clone())
+            let resp = turul_a2a::A2aHandler::new(state.clone())
                 .oneshot(req)
                 .await
                 .unwrap();

@@ -7,13 +7,14 @@
 //! `application/a2a-agent-card+json` (the AI Catalog agent card type) to a
 //! client that names that type.
 
+mod common;
+
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Request, StatusCode};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -61,14 +62,14 @@ impl AgentExecutor for CardAgent {
     }
 }
 
-fn card_router(description: &'static str, max_age: Option<Duration>) -> axum::Router {
+fn card_router(description: &'static str, max_age: Option<Duration>) -> turul_a2a::A2aHandler {
     let mut builder = A2aServer::builder()
         .executor(CardAgent { description })
         .storage(InMemoryA2aStorage::new());
     if let Some(max_age) = max_age {
         builder = builder.agent_card_max_age(max_age);
     }
-    builder.build().expect("server build").into_router()
+    builder.build().expect("server build").handler()
 }
 
 struct Reply {
@@ -88,7 +89,7 @@ impl Reply {
     }
 }
 
-async fn get(router: &axum::Router, uri: &str, headers: &[(&str, &str)]) -> Reply {
+async fn get(router: &turul_a2a::A2aHandler, uri: &str, headers: &[(&str, &str)]) -> Reply {
     let mut req = Request::get(uri).header("A2A-Version", "1.0");
     for (name, value) in headers {
         req = req.header(*name, *value);
@@ -100,13 +101,7 @@ async fn get(router: &axum::Router, uri: &str, headers: &[(&str, &str)]) -> Repl
         .unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap().to_vec();
     Reply {
         status,
         headers,

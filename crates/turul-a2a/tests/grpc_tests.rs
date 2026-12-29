@@ -182,7 +182,7 @@ impl Harness {
             builder = builder.middleware(mw);
         }
         let server = builder.build().expect("build server");
-        let router = server.into_tonic_router();
+        let router = server.grpc_router();
 
         let handle = tokio::spawn(async move {
             let _ = router

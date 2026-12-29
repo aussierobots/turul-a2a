@@ -6,13 +6,12 @@ mod common;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task};
 
@@ -80,7 +79,12 @@ fn test_state() -> AppState {
     }
 }
 
-const TABLE: &str = "tests/data/route_table.json";
+// `compat-v03` also answers JSON-RPC at `/`, so it has a table of its own.
+const TABLE: &str = if cfg!(feature = "compat-v03") {
+    "tests/data/route_table_compat_v03.json"
+} else {
+    "tests/data/route_table.json"
+};
 
 /// Columns of each row in the table.
 const COLUMNS: [&str; 7] = [
@@ -200,7 +204,7 @@ fn probes() -> Vec<Probe> {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn the_route_table_is_unchanged() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let mut rows = Vec::new();
     for p in probes() {
         let mut request = Request::builder().method(p.method.clone()).uri(&p.path);
@@ -221,7 +225,7 @@ async fn the_route_table_is_unchanged() {
         let status = response.status().as_u16();
         let allow = header(http::header::ALLOW);
         let content_type = header(http::header::CONTENT_TYPE);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = response.into_body().collect(usize::MAX).await.unwrap();
         rows.push(
             serde_json::to_string(&serde_json::json!([
                 p.method.as_str(),

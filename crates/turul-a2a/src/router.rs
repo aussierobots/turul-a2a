@@ -1,18 +1,15 @@
-//! HTTP router matching proto google.api.http annotations.
-//!
-//! Routes use axum wildcard catch-all for task paths because the proto
-//! uses `{id=*}:action` patterns that don't map directly to axum's `:param` syntax.
+//! Shared server state, and the operations every transport runs.
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
-use axum::response::IntoResponse;
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use ::http::{HeaderMap, StatusCode, header};
+use turul_http::{Body, Response};
 
 use crate::error::A2aError;
 use crate::executor::AgentExecutor;
+use crate::http::routes::Target;
+use crate::middleware::AuthIdentity;
+use crate::operation::Operation;
 use crate::storage::{
     A2aAtomicStore, A2aPushNotificationStorage, A2aStorageError, A2aTaskStorage, TaskFilter,
     TaskListPage,
@@ -94,217 +91,12 @@ pub struct AppState {
     pub durable_executor_queue: Option<Arc<dyn crate::durable_executor::DurableExecutorQueue>>,
 }
 
-/// Build the axum router with all proto-defined routes.
-pub fn build_router(state: AppState) -> Router {
-    let router = Router::new()
-        .route("/extendedAgentCard", get(extended_agent_card_handler))
-        // Message operations (proto lines 23, 35)
-        .route("/message:send", post(send_message_handler))
-        .route("/message:stream", post(send_streaming_message_handler))
-        // Task list (proto line 57)
-        .route("/tasks", get(list_tasks_handler))
-        // Task operations via wildcard (proto lines 47, 66, 78, 92-139)
-        .route(
-            "/tasks/{*rest}",
-            get(task_get_dispatch)
-                .post(task_post_dispatch)
-                .delete(task_delete_dispatch),
-        )
-        // Tenant-prefixed routes (proto additional_bindings)
-        .route("/{tenant}/message:send", post(tenant_send_message_handler))
-        .route(
-            "/{tenant}/message:stream",
-            post(tenant_send_streaming_message_handler),
-        )
-        .route("/{tenant}/tasks", get(tenant_list_tasks_handler))
-        .route(
-            "/{tenant}/extendedAgentCard",
-            get(extended_agent_card_handler),
-        )
-        .route(
-            "/{tenant}/tasks/{*rest}",
-            get(tenant_task_get_dispatch)
-                .post(tenant_task_post_dispatch)
-                .delete(tenant_task_delete_dispatch),
-        )
-        // A required extension the client did not activate is refused on
-        // every A2A operation (A2A v1.0.1 §3.3.4). Agent-card discovery,
-        // added below, stays reachable so clients can learn what to activate.
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            require_activated_extensions,
-        ));
+const DEFAULT_TENANT: &str = "";
 
-    // Agent card discovery
-    let router = router.route("/.well-known/agent-card.json", get(agent_card_handler));
-
-    // JSON-RPC dispatch: /jsonrpc is the canonical endpoint. It negotiates
-    // extensions itself so a refusal is a JSON-RPC error envelope.
-    let router = router.route(
-        crate::jsonrpc::JSONRPC_PATH,
-        post(crate::jsonrpc::jsonrpc_dispatch_handler),
-    );
-
-    // A2A v0.3 compat: root POST route for v0.3-wire clients (Strands
-    // Agents, a2a-sdk 0.3.x) that POST JSON-RPC to the agent card URL.
-    #[cfg(feature = "compat-v03")]
-    let router = router.route("/", post(crate::jsonrpc::jsonrpc_dispatch_handler));
-
-    // Wrap with auth Tower layer (runs second — after transport compliance)
-    let auth_layer = crate::middleware::AuthLayer::new(state.middleware_stack.clone());
-    // Wrap with transport compliance layer (runs first — outermost)
-    let transport_layer = crate::middleware::transport::TransportComplianceLayer;
-    router
-        .with_state(state)
-        .layer(auth_layer)
-        .layer(transport_layer)
-}
-
-// =========================================================
-// Task path parsing
-// =========================================================
-
-/// Parsed task path action from the wildcard segment.
-///
-/// For push notification config paths, the same parse result is used for
-/// multiple HTTP methods (GET=list/get, POST=create, DELETE=delete).
-/// The dispatch functions disambiguate by HTTP method.
-#[derive(Debug, PartialEq)]
-enum TaskAction {
-    /// /tasks/{id} — GET=GetTask
-    GetTask(String),
-    /// /tasks/{id}:cancel — POST=CancelTask
-    CancelTask(String),
-    /// /tasks/{id}:subscribe — GET (proto annotation) or POST (spec
-    /// Section 11.3.2 text) = SubscribeToTask (SSE)
-    SubscribeToTask(String),
-    /// /tasks/{task_id}/pushNotificationConfigs — GET=list, POST=create
-    PushConfigCollection(String),
-    /// /tasks/{task_id}/pushNotificationConfigs/{config_id} — GET=get, DELETE=delete
-    PushConfigItem(String, String),
-}
-
-fn parse_task_path(rest: &str) -> Option<TaskAction> {
-    let rest = rest.strip_prefix('/').unwrap_or(rest);
-    let parts: Vec<&str> = rest.split('/').collect();
-
-    match parts.as_slice() {
-        // /tasks/{id}:cancel or /tasks/{id}:subscribe or /tasks/{id}
-        [segment] => {
-            if let Some(id) = segment.strip_suffix(":cancel") {
-                Some(TaskAction::CancelTask(id.to_string()))
-            } else if let Some(id) = segment.strip_suffix(":subscribe") {
-                Some(TaskAction::SubscribeToTask(id.to_string()))
-            } else {
-                Some(TaskAction::GetTask(segment.to_string()))
-            }
-        }
-        // /tasks/{task_id}/pushNotificationConfigs — disambiguated by HTTP method in dispatch
-        [task_id, "pushNotificationConfigs"] => {
-            Some(TaskAction::PushConfigCollection(task_id.to_string()))
-        }
-        // /tasks/{task_id}/pushNotificationConfigs/{config_id} — disambiguated by HTTP method
-        [task_id, "pushNotificationConfigs", config_id] => Some(TaskAction::PushConfigItem(
-            task_id.to_string(),
-            config_id.to_string(),
-        )),
-        _ => None,
-    }
-}
-
-// =========================================================
-// Dispatch — default tenant (primary routes)
-// =========================================================
-
-async fn task_get_dispatch(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path(rest): Path<String>,
-    Query(query): Query<TaskGetCombinedQuery>,
-) -> Result<axum::response::Response, A2aError> {
-    dispatch_task_get(state, DEFAULT_TENANT, ctx.identity.owner(), &rest, &query).await
-}
-
-async fn task_post_dispatch(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path(rest): Path<String>,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    dispatch_task_post(state, DEFAULT_TENANT, ctx.identity.owner(), &rest, body).await
-}
-
-async fn task_delete_dispatch(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path(rest): Path<String>,
-) -> Result<axum::response::Response, A2aError> {
-    dispatch_task_delete(state, DEFAULT_TENANT, ctx.identity.owner(), &rest).await
-}
-
-// =========================================================
-// Dispatch — tenant-prefixed routes
-// =========================================================
-
-async fn tenant_send_message_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    headers: axum::http::HeaderMap,
-    Path(tenant): Path<String>,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    let claims = ctx.identity.claims().cloned();
-    let echoed = negotiate_profile_extensions(&state, &headers)?;
-    crate::profile_dispatch::check_skill_invocation_body(&echoed, &body)?;
-    let Json(value) =
-        core_send_message(state, &tenant, ctx.identity.owner(), claims, &echoed, body).await?;
-    Ok(attach_extension_echo(Json(value).into_response(), &echoed))
-}
-
-async fn tenant_list_tasks_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path(tenant): Path<String>,
-    Query(query): Query<ListTasksQuery>,
-) -> Result<Json<serde_json::Value>, A2aError> {
-    core_list_tasks(state, &tenant, ctx.identity.owner(), &query).await
-}
-
-async fn tenant_task_get_dispatch(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path((tenant, rest)): Path<(String, String)>,
-    Query(query): Query<TaskGetCombinedQuery>,
-) -> Result<axum::response::Response, A2aError> {
-    dispatch_task_get(state, &tenant, ctx.identity.owner(), &rest, &query).await
-}
-
-async fn tenant_task_post_dispatch(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path((tenant, rest)): Path<(String, String)>,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    dispatch_task_post(state, &tenant, ctx.identity.owner(), &rest, body).await
-}
-
-async fn tenant_task_delete_dispatch(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Path((tenant, rest)): Path<(String, String)>,
-) -> Result<axum::response::Response, A2aError> {
-    dispatch_task_delete(state, &tenant, ctx.identity.owner(), &rest).await
-}
-
-// =========================================================
-// Shared dispatch logic
-// =========================================================
-
-/// Combined query params — works for both task and push config GET routes.
-/// axum parses all query params into a single struct; unused fields default.
+/// The query parameters of the `GET` routes under `/tasks/{id}`.
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
-struct TaskGetCombinedQuery {
+struct TaskQuery {
     #[serde(rename = "historyLength")]
     history_length: Option<i32>,
     #[serde(rename = "pageSize")]
@@ -313,116 +105,147 @@ struct TaskGetCombinedQuery {
     page_token: Option<String>,
 }
 
-async fn dispatch_task_get(
+/// Run one HTTP+JSON operation. `body` is read only for the operations that take one.
+pub(crate) async fn dispatch(
     state: AppState,
-    tenant: &str,
-    owner: &str,
-    rest: &str,
-    query: &TaskGetCombinedQuery,
-) -> Result<axum::response::Response, A2aError> {
-    match parse_task_path(rest) {
-        Some(TaskAction::GetTask(id)) => {
-            let Json(v) = core_get_task(state, tenant, owner, &id, query.history_length).await?;
-            Ok(Json(v).into_response())
-        }
-        Some(TaskAction::SubscribeToTask(id)) => {
-            core_subscribe_to_task(state, tenant, owner, &id).await
-        }
-        Some(TaskAction::PushConfigCollection(task_id)) => {
-            let pq = PushConfigQuery {
-                page_size: query.page_size,
-                page_token: query.page_token.clone(),
+    target: Target,
+    identity: &AuthIdentity,
+    headers: &HeaderMap,
+    query: Option<&str>,
+    body: Option<String>,
+    cx: &turul_http::RequestContext,
+) -> Result<Response<Body>, A2aError> {
+    let Target {
+        operation,
+        tenant,
+        task_id,
+        config_id,
+    } = target;
+    let tenant = if tenant.is_empty() {
+        DEFAULT_TENANT
+    } else {
+        &tenant
+    };
+    let owner = identity.owner();
+    let body = body.unwrap_or_default();
+    let value = match operation {
+        Operation::SendMessage | Operation::SendStreamingMessage => {
+            let echoed = negotiate_profile_extensions(&state, headers)?;
+            crate::profile_dispatch::check_skill_invocation_body(&echoed, &body)?;
+            let claims = identity.claims().cloned();
+            let response = if operation == Operation::SendMessage {
+                json_response(
+                    StatusCode::OK,
+                    &core_send_message(state, tenant, owner, claims, &echoed, body).await?,
+                )
+            } else {
+                let stream = send_stream(state, tenant, owner, claims, &echoed, body).await?;
+                sse_response(stream, http_sse_frame, cx)
             };
-            let Json(v) = core_list_push_configs(state, tenant, owner, &task_id, &pq).await?;
-            Ok(Json(v).into_response())
+            return Ok(attach_extension_echo(response, &echoed));
         }
-        Some(TaskAction::PushConfigItem(task_id, config_id)) => {
-            let Json(v) = core_get_push_config(state, tenant, owner, &task_id, &config_id).await?;
-            Ok(Json(v).into_response())
+        Operation::SubscribeToTask => {
+            let stream = open_subscribe_stream(state, tenant, owner, &task_id).await?;
+            return Ok(sse_response(stream, http_sse_frame, cx));
         }
-        _ => Err(A2aError::InvalidRequest {
-            message: "Invalid task path".into(),
-        }),
-    }
+        Operation::GetExtendedAgentCard => {
+            let card =
+                serde_json::to_value(core_get_extended_agent_card(&state, identity.claims())?)
+                    .unwrap_or_default();
+            #[cfg(feature = "compat-v03")]
+            let card = crate::compat_v03::inject_agent_card_compat(card);
+            return Ok(card_response(
+                &card,
+                headers,
+                state.runtime_config.agent_card_max_age,
+                true,
+            ));
+        }
+        Operation::GetAgentCard => return Ok(agent_card(&state, headers)),
+        Operation::GetTask => {
+            let query: TaskQuery = parse_query(query)?;
+            core_get_task(state, tenant, owner, &task_id, query.history_length).await?
+        }
+        Operation::ListTasks => {
+            let query: ListTasksQuery = parse_query(query)?;
+            core_list_tasks(state, tenant, owner, &query).await?
+        }
+        Operation::CancelTask => core_cancel_task(state, tenant, owner, &task_id).await?,
+        Operation::CreatePushConfig => {
+            core_create_push_config(state, tenant, owner, &task_id, body).await?
+        }
+        Operation::ListPushConfigs => {
+            let query: PushConfigQuery = parse_query(query)?;
+            core_list_push_configs(state, tenant, owner, &task_id, &query).await?
+        }
+        Operation::GetPushConfig => {
+            core_get_push_config(state, tenant, owner, &task_id, &config_id).await?
+        }
+        Operation::DeletePushConfig => {
+            core_delete_push_config(state, tenant, owner, &task_id, &config_id).await?
+        }
+    };
+    Ok(json_response(StatusCode::OK, &value))
 }
 
-async fn dispatch_task_post(
-    state: AppState,
-    tenant: &str,
-    owner: &str,
-    rest: &str,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    match parse_task_path(rest) {
-        Some(TaskAction::CancelTask(id)) => {
-            let Json(v) = core_cancel_task(state, tenant, owner, &id).await?;
-            Ok(Json(v).into_response())
-        }
-        Some(TaskAction::SubscribeToTask(id)) => {
-            core_subscribe_to_task(state, tenant, owner, &id).await
-        }
-        Some(TaskAction::PushConfigCollection(task_id)) => {
-            let Json(v) = core_create_push_config(state, tenant, owner, &task_id, body).await?;
-            Ok(Json(v).into_response())
-        }
-        _ => Err(A2aError::InvalidRequest {
-            message: "Invalid task path".into(),
-        }),
-    }
+/// A query string that does not decode is a plain-text `400`, as a bad request body is.
+fn parse_query<T: serde::de::DeserializeOwned>(query: Option<&str>) -> Result<T, A2aError> {
+    serde_urlencoded::from_str(query.unwrap_or_default()).map_err(|e| A2aError::InvalidRequest {
+        message: format!("Invalid query string: {e}"),
+    })
 }
 
-async fn dispatch_task_delete(
-    state: AppState,
-    tenant: &str,
-    owner: &str,
-    rest: &str,
-) -> Result<axum::response::Response, A2aError> {
-    match parse_task_path(rest) {
-        Some(TaskAction::PushConfigItem(task_id, config_id)) => {
-            let Json(v) =
-                core_delete_push_config(state, tenant, owner, &task_id, &config_id).await?;
-            Ok(Json(v).into_response())
-        }
-        _ => Err(A2aError::InvalidRequest {
-            message: "Invalid task path".into(),
-        }),
-    }
+pub(crate) fn json_response(status: StatusCode, value: &serde_json::Value) -> Response<Body> {
+    let mut response = Response::new(Body::from(serde_json::to_vec(value).unwrap_or_default()));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        ::http::HeaderValue::from_static(turul_a2a_types::wire::protocol::MEDIA_TYPE_JSON),
+    );
+    response
 }
 
-// =========================================================
-// Handlers — agent card (no tenant scoping)
-// =========================================================
+pub(crate) fn empty_response(status: StatusCode) -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    response
+}
 
-async fn agent_card_handler(
-    State(state): State<AppState>,
-    headers: http::HeaderMap,
-) -> axum::response::Response {
+pub(crate) fn agent_card(state: &AppState, headers: &HeaderMap) -> Response<Body> {
     let card = serde_json::to_value(state.executor.agent_card()).unwrap_or_default();
     #[cfg(feature = "compat-v03")]
     let card = crate::compat_v03::inject_agent_card_compat(card);
     card_response(
         &card,
-        &headers,
+        headers,
         state.runtime_config.agent_card_max_age,
         false,
     )
 }
 
-async fn extended_agent_card_handler(
-    State(state): State<AppState>,
-    headers: http::HeaderMap,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-) -> Result<axum::response::Response, A2aError> {
-    let card = serde_json::to_value(core_get_extended_agent_card(&state, ctx.identity.claims())?)
-        .unwrap_or_default();
-    #[cfg(feature = "compat-v03")]
-    let card = crate::compat_v03::inject_agent_card_compat(card);
-    Ok(card_response(
-        &card,
-        &headers,
-        state.runtime_config.agent_card_max_age,
-        true,
-    ))
+/// [`open_send_stream`] on the server's scope: from its first write until its executor is
+/// registered, a send does not depend on the client staying connected.
+pub(crate) async fn send_stream(
+    state: AppState,
+    tenant: &str,
+    owner: &str,
+    claims: Option<serde_json::Value>,
+    activated_extensions: &std::collections::HashSet<String>,
+    body: String,
+) -> Result<TaskEventStream, A2aError> {
+    let service = state.service.clone();
+    let (tenant, owner) = (tenant.to_string(), owner.to_string());
+    let extensions = activated_extensions.clone();
+    let send = service.spawn(async move {
+        open_send_stream(state, &tenant, &owner, claims, &extensions, body).await
+    });
+    send.await.map_err(send_task_failed)?
+}
+
+/// A send that panicked. The panic message stays in the log: it can carry internal data.
+pub(crate) fn send_task_failed(error: turul_rt_core::JoinError) -> A2aError {
+    tracing::error!(error = %error, "send task failed");
+    A2aError::Internal("send task failed".into())
 }
 
 /// An agent card response with the caching headers A2A v1.0.1 Section
@@ -434,10 +257,10 @@ async fn extended_agent_card_handler(
 /// shared cache.
 fn card_response(
     card: &serde_json::Value,
-    headers: &http::HeaderMap,
+    headers: &HeaderMap,
     max_age: std::time::Duration,
     private: bool,
-) -> axum::response::Response {
+) -> Response<Body> {
     use sha2::{Digest, Sha256};
     let body = serde_json::to_vec(card).unwrap_or_default();
     let digest = Sha256::digest(&body);
@@ -449,30 +272,28 @@ fn card_response(
         max_age.as_secs()
     );
     let not_modified = headers
-        .get_all(http::header::IF_NONE_MATCH)
+        .get_all(header::IF_NONE_MATCH)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
         .map(str::trim)
         .any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag.trim_start_matches("W/"));
     let mut response = if not_modified {
-        http::StatusCode::NOT_MODIFIED.into_response()
+        empty_response(StatusCode::NOT_MODIFIED)
     } else {
-        (
-            [(
-                http::header::CONTENT_TYPE,
-                turul_a2a_types::wire::protocol::MEDIA_TYPE_JSON,
-            )],
-            body,
-        )
-            .into_response()
+        let mut response = Response::new(Body::from(body));
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            ::http::HeaderValue::from_static(turul_a2a_types::wire::protocol::MEDIA_TYPE_JSON),
+        );
+        response
     };
     let out = response.headers_mut();
-    if let Ok(v) = http::HeaderValue::from_str(&etag) {
-        out.insert(http::header::ETAG, v);
+    if let Ok(v) = ::http::HeaderValue::from_str(&etag) {
+        out.insert(header::ETAG, v);
     }
-    if let Ok(v) = http::HeaderValue::from_str(&cache_control) {
-        out.insert(http::header::CACHE_CONTROL, v);
+    if let Ok(v) = ::http::HeaderValue::from_str(&cache_control) {
+        out.insert(header::CACHE_CONTROL, v);
     }
     response
 }
@@ -493,43 +314,6 @@ pub(crate) fn core_get_extended_agent_card(
         .executor
         .extended_agent_card(claims)
         .ok_or(A2aError::ExtendedAgentCardNotConfigured)
-}
-
-async fn send_streaming_message_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    headers: axum::http::HeaderMap,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    let claims = ctx.identity.claims().cloned();
-    let echoed = negotiate_profile_extensions(&state, &headers)?;
-    crate::profile_dispatch::check_skill_invocation_body(&echoed, &body)?;
-    let response = core_send_streaming_message(
-        state,
-        DEFAULT_TENANT,
-        ctx.identity.owner(),
-        claims,
-        &echoed,
-        body,
-    )
-    .await?;
-    Ok(attach_extension_echo(response, &echoed))
-}
-
-async fn tenant_send_streaming_message_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    headers: axum::http::HeaderMap,
-    Path(tenant): Path<String>,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    let claims = ctx.identity.claims().cloned();
-    let echoed = negotiate_profile_extensions(&state, &headers)?;
-    crate::profile_dispatch::check_skill_invocation_body(&echoed, &body)?;
-    let response =
-        core_send_streaming_message(state, &tenant, ctx.identity.owner(), claims, &echoed, body)
-            .await?;
-    Ok(attach_extension_echo(response, &echoed))
 }
 
 /// Open the stream for `SendStreamingMessage`: resolve the target task,
@@ -700,28 +484,6 @@ pub(crate) async fn open_subscribe_stream(
     ))
 }
 
-pub(crate) async fn core_send_streaming_message(
-    state: AppState,
-    tenant: &str,
-    owner: &str,
-    claims: Option<serde_json::Value>,
-    activated_extensions: &std::collections::HashSet<String>,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    let stream = open_send_stream(state, tenant, owner, claims, activated_extensions, body).await?;
-    Ok(sse_response(stream, http_sse_frame))
-}
-
-pub(crate) async fn core_subscribe_to_task(
-    state: AppState,
-    tenant: &str,
-    owner: &str,
-    task_id: &str,
-) -> Result<axum::response::Response, A2aError> {
-    let stream = open_subscribe_stream(state, tenant, owner, task_id).await?;
-    Ok(sse_response(stream, http_sse_frame))
-}
-
 /// HTTP+SSE frame: the `StreamResponse` JSON itself, or for an error the
 /// AIP-193 error object an HTTP error response carries.
 fn http_sse_frame(item: Result<serde_json::Value, A2aError>) -> serde_json::Value {
@@ -736,57 +498,42 @@ fn http_sse_frame(item: Result<serde_json::Value, A2aError>) -> serde_json::Valu
 pub(crate) fn sse_response(
     stream: TaskEventStream,
     frame: impl Fn(Result<serde_json::Value, A2aError>) -> serde_json::Value + Send + 'static,
-) -> axum::response::Response {
-    use tokio_stream::StreamExt;
+    cx: &turul_http::RequestContext,
+) -> Response<Body> {
+    use futures::StreamExt;
+    use futures::future::{Either, select};
 
-    let events = stream.items.map(move |item| {
-        let body = item.map(|item| match item {
-            StreamItem::Task(task) => {
-                serde_json::json!({"task": serde_json::to_value(&task).unwrap_or_default()})
+    let mut config = turul_sse::StreamConfig::default();
+    // A task snapshot with its artifacts is one event, however large.
+    config.limits.max_sse_event_bytes = usize::MAX;
+    let (sender, response) = turul_sse::EventStream::response(config, cx.shutdown());
+
+    cx.spawn(async move {
+        let mut items = stream.items;
+        loop {
+            let item = {
+                let gone = std::pin::pin!(sender.closed());
+                match select(items.next(), gone).await {
+                    Either::Left((Some(item), _)) => item,
+                    _ => break,
+                }
+            };
+            let body = item.map(|item| match item {
+                StreamItem::Task(task) => {
+                    serde_json::json!({"task": serde_json::to_value(&task).unwrap_or_default()})
+                }
+                StreamItem::Event(event) => serde_json::to_value(&event).unwrap_or_default(),
+            });
+            let event = turul_sse::Event {
+                data: serde_json::to_string(&frame(body)).unwrap_or_default(),
+                ..Default::default()
+            };
+            if sender.send(&event).await.is_err() {
+                break;
             }
-            StreamItem::Event(event) => serde_json::to_value(&event).unwrap_or_default(),
-        });
-        let data = serde_json::to_string(&frame(body)).unwrap_or_default();
-        Ok::<_, std::convert::Infallible>(Event::default().data(data))
+        }
     });
-    Sse::new(events)
-        .keep_alive(KeepAlive::default())
-        .into_response()
-}
-
-// =========================================================
-// Default-tenant axum handlers (delegate to core with DEFAULT_TENANT)
-// =========================================================
-
-const DEFAULT_TENANT: &str = "";
-
-async fn send_message_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    headers: axum::http::HeaderMap,
-    body: String,
-) -> Result<axum::response::Response, A2aError> {
-    let claims = ctx.identity.claims().cloned();
-    let echoed = negotiate_profile_extensions(&state, &headers)?;
-    crate::profile_dispatch::check_skill_invocation_body(&echoed, &body)?;
-    let Json(value) = core_send_message(
-        state,
-        DEFAULT_TENANT,
-        ctx.identity.owner(),
-        claims,
-        &echoed,
-        body,
-    )
-    .await?;
-    Ok(attach_extension_echo(Json(value).into_response(), &echoed))
-}
-
-async fn list_tasks_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    Query(query): Query<ListTasksQuery>,
-) -> Result<Json<serde_json::Value>, A2aError> {
-    core_list_tasks(state, DEFAULT_TENANT, ctx.identity.owner(), &query).await
+    response
 }
 
 // =========================================================
@@ -1247,7 +994,7 @@ pub async fn core_send_message(
     claims: Option<serde_json::Value>,
     activated_extensions: &std::collections::HashSet<String>,
     body: String,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     let request: turul_a2a_proto::SendMessageRequest =
         serde_json::from_str(&body).map_err(|e| A2aError::InvalidRequest {
             message: format!("Invalid request body: {e}"),
@@ -1386,9 +1133,9 @@ pub async fn core_send_message(
                     .ok_or_else(|| A2aError::TaskNotFound {
                         task_id: task_id.clone(),
                     })?;
-                return Ok(Json(serde_json::json!({
+                return Ok(serde_json::json!({
                     "task": serde_json::to_value(&current).unwrap_or_default()
-                })));
+                }));
             }
             Err(e) => {
                 let reason = format!("durable executor enqueue failed: {e}");
@@ -1454,9 +1201,9 @@ pub async fn core_send_message(
             .ok_or_else(|| A2aError::TaskNotFound {
                 task_id: task_id.clone(),
             })?;
-        return Ok(Json(serde_json::json!({
+        return Ok(serde_json::json!({
             "task": serde_json::to_value(&current).unwrap_or_default()
-        })));
+        }));
     }
 
     // Blocking send: await yielded_rx with the two-deadline timeout.
@@ -1488,9 +1235,9 @@ pub async fn core_send_message(
         task
     };
 
-    Ok(Json(serde_json::json!({
+    Ok(serde_json::json!({
         "task": serde_json::to_value(&task).unwrap_or_default()
-    })))
+    }))
 }
 
 /// Two-deadline blocking-send timeout.
@@ -1652,7 +1399,7 @@ pub(crate) async fn core_list_tasks(
     tenant: &str,
     owner: &str,
     query: &ListTasksQuery,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     let history_length = checked_history_length(query.history_length)?;
     let status = match &query.status {
         Some(s) => Some(
@@ -1691,7 +1438,7 @@ pub(crate) async fn core_list_tasks(
         .list_tasks(filter)
         .await
         .map_err(A2aError::from)?;
-    Ok(Json(list_page_to_json(&page)))
+    Ok(list_page_to_json(&page))
 }
 
 /// The requested `historyLength`, checked. A2A v1.0.1 §3.2.4 gives it
@@ -1728,7 +1475,7 @@ pub(crate) async fn core_get_task(
     owner: &str,
     task_id: &str,
     history_length: Option<i32>,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     let history_length = checked_history_length(history_length)?;
     let task = state
         .task_storage
@@ -1739,7 +1486,7 @@ pub(crate) async fn core_get_task(
             task_id: task_id.to_string(),
         })?;
 
-    Ok(Json(serde_json::to_value(&task).unwrap_or_default()))
+    Ok(serde_json::to_value(&task).unwrap_or_default())
 }
 
 /// Commit a framework-authored status (a terminal the executor did not
@@ -1811,7 +1558,7 @@ pub async fn core_cancel_task(
     tenant: &str,
     owner: &str,
     task_id: &str,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     // Validate existence + ownership. `get_task` is owner-scoped —
     // wrong owner returns None (TaskNotFound) as anti-enumeration.
     let initial_task = state
@@ -1889,7 +1636,7 @@ async fn cancel_grace_then_commit(
     owner: &str,
     task_id: &str,
     context_id: &str,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     // Grace-wait with poll. Return early if the task reaches
     // a terminal state via the executor's cooperative response.
     let deadline = state.service.now() + state.runtime_config.cancel_handler_grace;
@@ -1923,7 +1670,7 @@ async fn cancel_grace_then_commit(
                     // Cooperative terminal (or another path) resolved
                     // the cancel during grace. Return persisted state.
                     state.event_broker.notify(task_id);
-                    return Ok(Json(serde_json::to_value(&current).unwrap_or_default()));
+                    return Ok(serde_json::to_value(&current).unwrap_or_default());
                 }
             }
             Ok(None) => {
@@ -1956,7 +1703,7 @@ async fn cancel_grace_then_commit(
     .await;
 
     match result {
-        Ok((task, _)) => Ok(Json(serde_json::to_value(&task).unwrap_or_default())),
+        Ok((task, _)) => Ok(serde_json::to_value(&task).unwrap_or_default()),
         Err(A2aStorageError::TerminalStateAlreadySet { .. }) => {
             // Race resolved at the atomic-store CAS: another writer
             // (executor emitting its own terminal, or a concurrent
@@ -1971,7 +1718,7 @@ async fn cancel_grace_then_commit(
                     task_id: task_id.to_string(),
                 })?;
             state.event_broker.notify(task_id);
-            Ok(Json(serde_json::to_value(&persisted).unwrap_or_default()))
+            Ok(serde_json::to_value(&persisted).unwrap_or_default())
         }
         Err(A2aStorageError::TaskNotFound(id)) => Err(A2aError::TaskNotFound { task_id: id }),
         Err(A2aStorageError::TerminalState { .. })
@@ -2006,7 +1753,7 @@ pub(crate) async fn core_create_push_config(
     owner: &str,
     task_id: &str,
     body: String,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     crate::capability::require(
         state.executor.as_ref(),
         crate::capability::Capability::PushNotifications,
@@ -2041,7 +1788,7 @@ pub(crate) async fn core_create_push_config(
         .create_config(tenant, config)
         .await
         .map_err(A2aError::from)?;
-    Ok(Json(serde_json::to_value(&created).unwrap_or_default()))
+    Ok(serde_json::to_value(&created).unwrap_or_default())
 }
 
 pub(crate) async fn core_list_push_configs(
@@ -2050,7 +1797,7 @@ pub(crate) async fn core_list_push_configs(
     owner: &str,
     task_id: &str,
     query: &PushConfigQuery,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     crate::capability::require(
         state.executor.as_ref(),
         crate::capability::Capability::PushNotifications,
@@ -2074,10 +1821,10 @@ pub(crate) async fn core_list_push_configs(
         .map(|c| serde_json::to_value(c).unwrap_or_default())
         .collect();
 
-    Ok(Json(serde_json::json!({
+    Ok(serde_json::json!({
         "configs": configs,
         "nextPageToken": page.next_page_token,
-    })))
+    }))
 }
 
 pub(crate) async fn core_get_push_config(
@@ -2086,7 +1833,7 @@ pub(crate) async fn core_get_push_config(
     owner: &str,
     task_id: &str,
     config_id: &str,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     crate::capability::require(
         state.executor.as_ref(),
         crate::capability::Capability::PushNotifications,
@@ -2102,7 +1849,7 @@ pub(crate) async fn core_get_push_config(
             task_id: format!("push config {config_id} for task {task_id}"),
         })?;
 
-    Ok(Json(serde_json::to_value(&config).unwrap_or_default()))
+    Ok(serde_json::to_value(&config).unwrap_or_default())
 }
 
 pub(crate) async fn core_delete_push_config(
@@ -2111,7 +1858,7 @@ pub(crate) async fn core_delete_push_config(
     owner: &str,
     task_id: &str,
     config_id: &str,
-) -> Result<Json<serde_json::Value>, A2aError> {
+) -> Result<serde_json::Value, A2aError> {
     crate::capability::require(
         state.executor.as_ref(),
         crate::capability::Capability::PushNotifications,
@@ -2129,7 +1876,7 @@ pub(crate) async fn core_delete_push_config(
         dispatcher.invalidate_push_configs(tenant, task_id);
     }
 
-    Ok(Json(serde_json::json!({})))
+    Ok(serde_json::json!({}))
 }
 
 // =========================================================
@@ -2143,7 +1890,7 @@ pub(crate) async fn core_delete_push_config(
 /// did not activate.
 pub(crate) fn negotiate_profile_extensions(
     state: &AppState,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<std::collections::HashSet<String>, A2aError> {
     let activated = crate::profile_dispatch::activated_from_headers(headers);
     let card = state.executor.agent_card();
@@ -2155,106 +1902,28 @@ pub(crate) fn negotiate_profile_extensions(
     crate::profile_dispatch::validate_activation(&activated, advertised)
 }
 
-/// Route layer: refuse any HTTP+JSON A2A operation when the agent card
-/// marks an extension `required` and the request does not activate it.
-async fn require_activated_extensions(
-    State(state): State<AppState>,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    match negotiate_profile_extensions(&state, req.headers()) {
-        Ok(_) => next.run(req).await,
-        Err(e) => e.into_response(),
-    }
-}
-
 /// Attach the `A2A-Extensions` echo header to a response when the
 /// negotiated set is non-empty. The header is set unconditionally
 /// when non-empty so streaming and non-streaming responses both carry
 /// the activation echo.
 pub(crate) fn attach_extension_echo(
-    mut response: axum::response::Response,
+    mut response: Response<Body>,
     echoed: &std::collections::HashSet<String>,
-) -> axum::response::Response {
+) -> Response<Body> {
     if let Some(value) = crate::profile_dispatch::response_header_value(echoed)
-        && let Ok(header_value) = axum::http::HeaderValue::from_str(&value)
+        && let Ok(header_value) = ::http::HeaderValue::from_str(&value)
     {
         response.headers_mut().insert(
-            axum::http::HeaderName::from_static(crate::profile_dispatch::A2A_EXTENSIONS_HEADER),
+            ::http::HeaderName::from_static(crate::profile_dispatch::A2A_EXTENSIONS_HEADER),
             header_value,
         );
     }
     response
 }
 
-// IntoResponse for A2aError — returns AIP-193 HTTP error body
-impl IntoResponse for A2aError {
-    fn into_response(self) -> axum::response::Response {
-        let status = axum::http::StatusCode::from_u16(self.http_status())
-            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        let body = self.to_http_error_body();
-        (status, Json(body)).into_response()
-    }
-}
-
-// =========================================================
-// Path parsing tests
-// =========================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_get_task() {
-        assert_eq!(
-            parse_task_path("abc-123"),
-            Some(TaskAction::GetTask("abc-123".into()))
-        );
-        assert_eq!(
-            parse_task_path("/abc-123"),
-            Some(TaskAction::GetTask("abc-123".into()))
-        );
-    }
-
-    #[test]
-    fn parse_cancel_task() {
-        assert_eq!(
-            parse_task_path("abc-123:cancel"),
-            Some(TaskAction::CancelTask("abc-123".into()))
-        );
-    }
-
-    #[test]
-    fn parse_subscribe_to_task() {
-        assert_eq!(
-            parse_task_path("abc-123:subscribe"),
-            Some(TaskAction::SubscribeToTask("abc-123".into()))
-        );
-    }
-
-    #[test]
-    fn parse_push_config_collection() {
-        // The collection path parses as CreatePushConfig; HTTP method disambiguates GET=list vs POST=create
-        assert_eq!(
-            parse_task_path("task-1/pushNotificationConfigs"),
-            Some(TaskAction::PushConfigCollection("task-1".into()))
-        );
-    }
-
-    #[test]
-    fn parse_push_config_item() {
-        // The item path parses as DeletePushConfig; HTTP method disambiguates GET=get vs DELETE=delete
-        assert_eq!(
-            parse_task_path("task-1/pushNotificationConfigs/cfg-1"),
-            Some(TaskAction::PushConfigItem("task-1".into(), "cfg-1".into()))
-        );
-    }
-
-    #[test]
-    fn parse_invalid_path() {
-        assert_eq!(parse_task_path("a/b/c/d"), None);
-    }
-
-    // v0.3 compat tests live in compat_v03.rs
+/// The AIP-193 error response of the HTTP+JSON binding.
+pub(crate) fn error_response(error: &A2aError) -> Response<Body> {
+    let status =
+        StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json_response(status, &error.to_http_error_body())
 }

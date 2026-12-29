@@ -90,8 +90,10 @@ pub mod event_sink;
 pub mod executor;
 #[cfg(feature = "grpc")]
 pub mod grpc;
+mod http;
 pub mod jsonrpc;
 pub mod middleware;
+mod operation;
 pub mod prelude;
 #[doc(hidden)]
 pub mod profile_dispatch;
@@ -114,4 +116,6 @@ pub mod server;
 pub mod storage;
 pub mod streaming;
 
-pub use server::{A2aServer, BoundA2aServer};
+pub use http::A2aHandler;
+pub use operation::Operation;
+pub use server::{A2aServer, BoundA2aServer, RunningA2aServer};

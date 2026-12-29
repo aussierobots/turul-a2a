@@ -15,7 +15,6 @@
 //! - `task.contextId` is also stable.
 //! - State transitions: turn 1 → `INPUT_REQUIRED`, turn 2 → `COMPLETED`.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use interrupting_agent::FlightBookingExecutor;
@@ -32,26 +31,17 @@ fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
     Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
-}
-
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn input_required_then_continuation_with_same_task_id() {
-    let (std_listener, port) = reserve_port();
-    let tokio_listener =
-        tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener");
     let server = A2aServer::builder()
         .executor(FlightBookingExecutor)
-        .bind(([127, 0, 0, 1], port))
+        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build server");
-    let router = server.into_router();
+    let bound = server.bind().await.expect("bind ephemeral port");
+    let port = bound.local_addr().port();
     let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(tokio_listener, router).await;
+        let _ = bound.run().await;
     });
 
     let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());

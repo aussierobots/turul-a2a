@@ -421,9 +421,9 @@ mod handle_http_event_value_tests {
             service: crate::test_service(),
             durable_executor_queue: None,
         };
-        let router = turul_a2a::router::build_router(state.clone());
+        let server = turul_a2a::A2aHandler::new(state.clone());
         LambdaA2aHandler {
-            router,
+            server,
             state,
             _scope: crate::test_scope(),
             path_prefix: None,

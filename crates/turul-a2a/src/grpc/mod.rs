@@ -41,7 +41,24 @@ pub fn make_grpc_router(
     state: AppState,
     middleware_stack: Arc<MiddlewareStack>,
 ) -> LayeredGrpcRouter {
-    let service = turul_a2a_proto::grpc::A2aServiceServer::new(GrpcService::new(state));
+    router(GrpcService::new(state), middleware_stack)
+}
+
+/// [`make_grpc_router`] for a router that also keeps the server's background work running.
+pub(crate) fn make_owning_grpc_router(
+    state: AppState,
+    middleware_stack: Arc<MiddlewareStack>,
+    scope: Arc<turul_rt_core::TaskScope>,
+) -> LayeredGrpcRouter {
+    let service = GrpcService {
+        _scope: Some(scope),
+        ..GrpcService::new(state)
+    };
+    router(service, middleware_stack)
+}
+
+fn router(service: GrpcService, middleware_stack: Arc<MiddlewareStack>) -> LayeredGrpcRouter {
+    let service = turul_a2a_proto::grpc::A2aServiceServer::new(service);
     tonic::transport::Server::builder()
         .layer(GrpcAuthLayer::new(middleware_stack))
         .add_service(service)
@@ -50,7 +67,7 @@ pub fn make_grpc_router(
 /// Return type of [`make_grpc_router`]: a tonic router with the A2A
 /// auth layer already applied. The concrete name is exposed so the
 /// server builder can return the same type from
-/// [`crate::A2aServer::into_tonic_router`].
+/// [`crate::A2aServer::grpc_router`].
 pub type LayeredGrpcRouter = tonic::transport::server::Router<
     tower::layer::util::Stack<GrpcAuthLayer, tower::layer::util::Identity>,
 >;

@@ -23,17 +23,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
 use http_body_util::BodyExt;
 use tokio::sync::oneshot;
-use tower::ServiceExt;
+use turul_http::Body;
 use turul_rt_core::CancellationToken;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
 use turul_a2a::middleware::MiddlewareStack;
-use turul_a2a::router::{AppState, build_router, core_cancel_task, core_send_message};
+use turul_a2a::router::{AppState, core_cancel_task, core_send_message};
 use turul_a2a::server::RuntimeConfig;
 use turul_a2a::server::in_flight::{InFlightHandle, InFlightRegistry, SupervisorSentinel};
 use turul_a2a::storage::{
@@ -375,10 +375,9 @@ async fn start_non_blocking(state: &AppState, owner: &str) -> String {
         "configuration": {"returnImmediately": true},
     })
     .to_string();
-    let axum::Json(v) =
-        core_send_message(state.clone(), "", owner, None, &Default::default(), body)
-            .await
-            .expect("non-blocking send");
+    let v = core_send_message(state.clone(), "", owner, None, &Default::default(), body)
+        .await
+        .expect("non-blocking send");
     v["task"]["id"].as_str().expect("task id").to_string()
 }
 
@@ -581,9 +580,12 @@ async fn cancel_over(
                 .header("a2a-version", "1.0")
                 .body(Body::from(body))
                 .unwrap();
-            let resp = build_router(state.clone()).oneshot(req).await.unwrap();
+            let resp = turul_a2a::A2aHandler::new(state.clone())
+                .oneshot(req)
+                .await
+                .unwrap();
             let status = resp.status().as_u16();
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
             let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             if status == 200 {
                 return Ok(v);
@@ -613,8 +615,11 @@ async fn cancel_over(
                 .header("a2a-version", "1.0")
                 .body(Body::from(rpc.to_string()))
                 .unwrap();
-            let resp = build_router(state.clone()).oneshot(req).await.unwrap();
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let resp = turul_a2a::A2aHandler::new(state.clone())
+                .oneshot(req)
+                .await
+                .unwrap();
+            let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
             let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             if let Some(result) = v.get("result") {
                 return Ok(result.clone());
@@ -675,7 +680,7 @@ async fn same_instance_cooperative_executor_acknowledges_before_grace() {
     let task_id = start_non_blocking(&state, "owner-a").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-a", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-a", &task_id)
         .await
         .expect("cancel OK");
 
@@ -731,7 +736,7 @@ async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
     );
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
+    let task = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
         .await
         .expect("cancel on B");
     shutdown.cancel();
@@ -763,7 +768,7 @@ async fn cancel_on_orphaned_task_resolves_via_grace_fallback() {
     advance_to_working(&storage, "default", "owner-o", "t-orphan").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "default", "owner-o", "t-orphan")
+    let task = core_cancel_task(state.clone(), "default", "owner-o", "t-orphan")
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -799,7 +804,7 @@ async fn cancel_vs_complete_cancel_wins_and_executor_is_aborted_at_grace() {
     let state = state_on(storage.clone(), Arc::new(executor));
     let task_id = start_non_blocking(&state, "owner-r").await;
 
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-r", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-r", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -856,7 +861,7 @@ async fn cancel_wins_cross_instance_late_write_is_refused() {
         ),
     );
 
-    let axum::Json(task) = core_cancel_task(state_b.clone(), "", "owner-r", &task_id)
+    let task = core_cancel_task(state_b.clone(), "", "owner-r", &task_id)
         .await
         .expect("cancel on B");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -893,7 +898,7 @@ async fn executor_ignoring_token_is_aborted_and_framework_cancels_at_grace() {
     let task_id = start_non_blocking(&state, "owner-i").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-i", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-i", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -942,7 +947,7 @@ async fn executor_that_resumed_after_interrupt_is_aborted_on_cancel() {
         }
     }
 
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-r", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-r", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1001,7 +1006,7 @@ async fn acknowledging_executor_cleanup_is_not_aborted_after_grace() {
     let task_id = start_non_blocking(&state, "owner-k").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-k", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-k", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1044,7 +1049,7 @@ async fn cross_instance_cancel_aborts_executor_ignoring_token() {
     );
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
+    let task = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
         .await
         .expect("cancel on B");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1078,7 +1083,7 @@ async fn cancel_vs_complete_complete_wins_during_grace() {
     let task_id = start_non_blocking(&state, "owner-c").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-c", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-c", &task_id)
         .await
         .expect("a cancel resolved by another terminal is still a successful response");
     assert_eq!(state_of(&task), "TASK_STATE_COMPLETED");
@@ -1123,13 +1128,13 @@ async fn blocking_send_in_flight_and_cancel_both_return_canceled() {
 
     let task_id = started.await.expect("executor started");
     let cancel_start = tokio::time::Instant::now();
-    let axum::Json(cancelled) = core_cancel_task(state.clone(), "", "owner-b", &task_id)
+    let cancelled = core_cancel_task(state.clone(), "", "owner-b", &task_id)
         .await
         .expect("cancel OK");
     let cancel_elapsed = cancel_start.elapsed();
 
     let (send_result, send_elapsed) = send.await.expect("send task");
-    let axum::Json(sent) = send_result.expect("blocking send OK");
+    let sent = send_result.expect("blocking send OK");
 
     assert_eq!(state_of(&cancelled), "TASK_STATE_CANCELED");
     assert_eq!(status_text(&cancelled).as_deref(), Some(ACK_REASON));
@@ -1162,8 +1167,8 @@ async fn cancel_vs_cancel_idempotency() {
         core_cancel_task(s2, "default", "owner-i", "t-idem"),
     );
 
-    let axum::Json(r1) = r1.expect("first cancel must succeed");
-    let axum::Json(r2) = r2.expect("second cancel must succeed (idempotent)");
+    let r1 = r1.expect("first cancel must succeed");
+    let r2 = r2.expect("second cancel must succeed (idempotent)");
     for r in [&r1, &r2] {
         assert_eq!(state_of(r), "TASK_STATE_CANCELED", "both return CANCELED");
     }
@@ -1280,7 +1285,7 @@ async fn cancel_on_interrupted_states_succeeds() {
         advance_to_working(&storage, "default", "owner-n", &task_id).await;
         transition(&storage, "default", "owner-n", &task_id, interrupted).await;
 
-        let axum::Json(task) = core_cancel_task(state.clone(), "default", "owner-n", &task_id)
+        let task = core_cancel_task(state.clone(), "default", "owner-n", &task_id)
             .await
             .unwrap_or_else(|e| panic!("{interrupted:?}: cancel failed: {e:?}"));
         assert_eq!(state_of(&task), "TASK_STATE_CANCELED", "{interrupted:?}");
@@ -1575,7 +1580,7 @@ async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
     );
     await_dropped(probe_tx).await;
 
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let get = |id: &str| {
         Request::get(format!("/tasks/{id}"))
             .header("a2a-version", "1.0")
@@ -1592,7 +1597,7 @@ async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
 
     let resp = router.clone().oneshot(get(task_id)).await.unwrap();
     assert_eq!(resp.status(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         state_of(&snapshot),
@@ -1649,7 +1654,7 @@ async fn streaming_subscriber_sees_terminal_canceled() {
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
-    let resp = build_router(state.clone())
+    let resp = turul_a2a::A2aHandler::new(state.clone())
         .oneshot(subscribe_req)
         .await
         .unwrap();
@@ -1670,7 +1675,7 @@ async fn streaming_subscriber_sees_terminal_canceled() {
         .map(|(seq, _)| *seq)
         .expect("WORKING event persisted");
 
-    let axum::Json(task) = core_cancel_task(state.clone(), tenant, owner, task_id)
+    let task = core_cancel_task(state.clone(), tenant, owner, task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1720,7 +1725,7 @@ async fn abort_grace_longer_than_handler_grace_outlives_the_cancel_response() {
     let task_id = start_non_blocking(&state, "owner-g").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-g", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-g", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1767,7 +1772,7 @@ async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commi
         "the handler has not committed yet"
     );
 
-    let axum::Json(task) = cancel.await.unwrap().expect("cancel OK");
+    let task = cancel.await.unwrap().expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
     let terminals = terminal_events(&storage, "", &task_id).await;
     assert_eq!(
@@ -1867,7 +1872,7 @@ impl AgentExecutor for IgnoresTokenReportsId {
 fn spawn_blocking_send(
     state: &AppState,
     owner: &'static str,
-) -> tokio::task::JoinHandle<Result<axum::Json<serde_json::Value>, A2aError>> {
+) -> tokio::task::JoinHandle<Result<serde_json::Value, A2aError>> {
     let state = state.clone();
     tokio::spawn(async move {
         let body = serde_json::json!({
@@ -1903,7 +1908,7 @@ async fn blocking_send_returns_the_cancel_within_grace_plus_a_poll() {
         async move { core_cancel_task(state, "", "owner-b", &task_id).await }
     });
 
-    let axum::Json(sent) = send.await.unwrap().expect("blocking send OK");
+    let sent = send.await.unwrap().expect("blocking send OK");
     let elapsed = cancel_start.elapsed();
     assert_eq!(state_of(&sent["task"]), "TASK_STATE_CANCELED");
     assert!(
@@ -1950,7 +1955,7 @@ async fn blocking_send_on_one_instance_returns_a_cancel_made_on_another() {
         .await
         .expect("cancel on B");
 
-    let axum::Json(sent) = send.await.unwrap().expect("blocking send OK");
+    let sent = send.await.unwrap().expect("blocking send OK");
     let elapsed = cancel_start.elapsed();
     assert_eq!(state_of(&sent["task"]), "TASK_STATE_CANCELED");
     assert!(

@@ -1,7 +1,7 @@
 //! Auth-oriented request middleware: authentication, authorisation, and
 //! inbound credential forwarding.
 //!
-//! [`A2aMiddleware`] runs at the Tower layer before any handler or
+//! [`A2aMiddleware`] runs before routing, ahead of any handler or
 //! JSON-RPC dispatch and is composed via [`MiddlewareStack`] (AND
 //! semantics) or [`AnyOfMiddleware`] (OR with documented precedence).
 //! Concrete implementations live in `turul-a2a-auth` (`BearerMiddleware`,
@@ -9,8 +9,8 @@
 //! (`LambdaAuthorizerMiddleware`).
 //!
 //! Non-auth interception — metrics, rate-limiting, tracing, structured
-//! logging — should be a separate Tower layer composed outside this
-//! module. This trait's surface (`before_request` only, failure shaped
+//! logging — should be a handler wrapped around the server's, outside
+//! this module. This trait's surface (`before_request` only, failure shaped
 //! for 401 / 403 + `WWW-Authenticate`) is deliberately auth-oriented.
 
 pub mod bearer;
@@ -23,13 +23,12 @@ pub mod transport;
 
 pub use context::{AuthIdentity, RequestContext};
 pub use error::{AuthFailureKind, MiddlewareError};
-pub use layer::AuthLayer;
 pub use stack::{AnyOfMiddleware, MiddlewareStack};
 pub use traits::{A2aMiddleware, SecurityContribution};
 
 /// Paths that bypass auth and transport-compliance validation. Today this
 /// is just the discovery endpoint — extended cards remain auth-required
-/// per A2A spec. Both `AuthLayer` and `TransportComplianceLayer` consult
+/// per A2A spec. Authentication and the transport checks both consult
 /// this list.
 pub(crate) const BYPASS_PATHS: &[&str] = &["/.well-known/agent-card.json"];
 

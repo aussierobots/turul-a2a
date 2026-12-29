@@ -29,3 +29,4 @@ In-process `TaskEventBroker` using `tokio::sync::broadcast` for multi-subscriber
 
 - 2026-04-10 — Initial acceptance.
 - 2026-10-22 — Subscribe opens with a `Task` snapshot, not a status event. The cross-transport stream contract now lives in ADR-014 §2.3.
+- 2026-12-29 — SSE is written through `turul-sse`: a client that does not take an event within 10 seconds is disconnected, and there is no size limit on an event. The stream contract is unchanged.

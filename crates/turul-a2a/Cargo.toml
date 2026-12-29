@@ -31,7 +31,7 @@ dynamodb = ["aws-config", "aws-sdk-dynamodb"]
 # gRPC transport. Off by default — HTTP+JSON adopters pay zero
 # tonic weight. Enabling this transitively activates turul-a2a-proto/grpc
 # and pulls in the tonic runtime + ErrorInfo support.
-grpc = ["dep:tonic", "dep:tonic-prost", "dep:tonic-types", "turul-a2a-proto/grpc"]
+grpc = ["dep:tower", "dep:tonic", "dep:tonic-prost", "dep:tonic-types", "turul-a2a-proto/grpc"]
 # Optional sub-features on top of `grpc`.
 # Enabling `grpc` alone does NOT pull in either of these.
 grpc-reflection = ["grpc", "dep:tonic-reflection"]
@@ -52,13 +52,16 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
-axum = { workspace = true }
-tower = { workspace = true }
+turul-rt = { workspace = true }
+turul-http = { workspace = true, features = ["hyper"] }
+turul-sse = { workspace = true, features = ["stream"] }
+tower = { workspace = true, optional = true }
+percent-encoding = { workspace = true }
+serde_urlencoded = { workspace = true }
 http = { workspace = true }
 futures = { workspace = true }
 event-listener = { workspace = true }
 tokio-stream = { workspace = true }
-tokio-util = { workspace = true }
 sqlx = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
 aws-sdk-dynamodb = { workspace = true, optional = true }

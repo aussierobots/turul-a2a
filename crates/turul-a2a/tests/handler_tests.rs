@@ -8,14 +8,13 @@ mod common;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task};
 
@@ -108,10 +107,13 @@ fn test_state() -> AppState {
     }
 }
 
-async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_json::Value) {
+async fn json_response(
+    router: turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> (u16, serde_json::Value) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&body).unwrap_or_default();
     (status, json)
 }
@@ -133,7 +135,7 @@ fn send_message_json(message_id: &str, text: &str) -> String {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_returns_send_message_response_with_task() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -158,7 +160,7 @@ async fn send_message_returns_send_message_response_with_task() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_tenant_prefixed_works() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/acme/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -180,7 +182,7 @@ async fn send_message_tenant_prefixed_works() {
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_returns_task_after_send() {
     let state = test_state();
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
 
     // First: send a message to create a task
     let req = Request::post("/message:send")
@@ -192,7 +194,7 @@ async fn get_task_returns_task_after_send() {
     let task_id = send_body["task"]["id"].as_str().unwrap();
 
     // Then: get the task
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!("/tasks/{task_id}"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -205,7 +207,7 @@ async fn get_task_returns_task_after_send() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_nonexistent_returns_404_with_error_info() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks/nonexistent-id")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -230,7 +232,7 @@ async fn get_task_history_length_zero_omits_history() {
     let state = test_state();
 
     // Create task via send
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -241,7 +243,7 @@ async fn get_task_history_length_zero_omits_history() {
 
     // Baseline: without historyLength the task's history holds the user
     // message, so omission below is a real effect of the parameter.
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/tasks/{task_id}"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -253,7 +255,7 @@ async fn get_task_history_length_zero_omits_history() {
     assert_eq!(history[0]["messageId"], "m-hl");
 
     // Spec 3.2.4: historyLength=0 → the `history` field SHOULD be omitted.
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!("/tasks/{task_id}?historyLength=0"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -275,7 +277,7 @@ async fn cancel_completed_task_returns_task_not_cancelable_with_error_info() {
     let state = test_state();
 
     // Create and complete a task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -285,7 +287,7 @@ async fn cancel_completed_task_returns_task_not_cancelable_with_error_info() {
     let task_id = send_body["task"]["id"].as_str().unwrap();
 
     // Cancel the completed task
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::post(format!("/tasks/{task_id}:cancel"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -300,7 +302,7 @@ async fn cancel_completed_task_returns_task_not_cancelable_with_error_info() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_nonexistent_task_returns_404_with_error_info() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/tasks/no-such-task:cancel")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -318,7 +320,7 @@ async fn cancel_nonexistent_task_returns_404_with_error_info() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_returns_required_pagination_fields() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -339,7 +341,7 @@ async fn list_tasks_returns_required_pagination_fields() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_empty_result_still_has_all_fields() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -360,7 +362,7 @@ async fn push_config_crud_through_http() {
     let state = test_state();
 
     // Create a task first
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -370,7 +372,7 @@ async fn push_config_crud_through_http() {
     let task_id = send_body["task"]["id"].as_str().unwrap();
 
     // Create push config
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let config_body = serde_json::json!({
         "taskId": task_id,
         "url": "https://example.com/webhook"
@@ -390,7 +392,7 @@ async fn push_config_crud_through_http() {
     let config_id = body["id"].as_str().unwrap();
 
     // Get push config
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!(
         "/tasks/{task_id}/pushNotificationConfigs/{config_id}"
     ))
@@ -402,7 +404,7 @@ async fn push_config_crud_through_http() {
     assert_eq!(body["id"].as_str().unwrap(), config_id);
 
     // List push configs
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/tasks/{task_id}/pushNotificationConfigs"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -412,7 +414,7 @@ async fn push_config_crud_through_http() {
     assert!(body.get("configs").is_some());
 
     // Delete push config
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::builder()
         .method("DELETE")
         .uri(format!(
@@ -425,7 +427,7 @@ async fn push_config_crud_through_http() {
     assert_eq!(status, 200);
 
     // Get after delete returns 404
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!(
         "/tasks/{task_id}/pushNotificationConfigs/{config_id}"
     ))
@@ -442,7 +444,7 @@ async fn push_config_crud_through_http() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_has_all_required_fields() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/.well-known/agent-card.json")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -467,7 +469,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     let state = test_state();
 
     // Create task under tenant "acme"
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/acme/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -478,7 +480,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     let task_id = send_body["task"]["id"].as_str().unwrap();
 
     // Get the task under tenant "acme" — should find it
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/acme/tasks/{task_id}"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -487,7 +489,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     assert_eq!(status, 200, "Task should be visible under its own tenant");
 
     // Get the same task under default (no tenant) — should NOT find it
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/tasks/{task_id}"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -499,7 +501,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     );
 
     // Get the same task under tenant "other" — should NOT find it
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/other/tasks/{task_id}"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -508,7 +510,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     assert_eq!(status, 404, "Task should be invisible under wrong tenant");
 
     // List under "acme" should include it
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get("/acme/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -518,7 +520,7 @@ async fn tenant_prefixed_send_scopes_to_tenant() {
     assert_eq!(body["totalSize"], 1);
 
     // List under default should NOT include it
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -536,7 +538,7 @@ async fn tenant_prefixed_cancel_scopes_to_tenant() {
     let state = test_state();
 
     // Create task under "acme"
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/acme/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -546,7 +548,7 @@ async fn tenant_prefixed_cancel_scopes_to_tenant() {
     let task_id = send_body["task"]["id"].as_str().unwrap();
 
     // Cancel under wrong tenant — should fail (404)
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post(format!("/other/tasks/{task_id}:cancel"))
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -565,7 +567,7 @@ async fn list_tasks_status_filter_narrows_results() {
 
     // Create 2 tasks — both will complete (executor completes them)
     for i in 0..2 {
-        let router = build_router(state.clone());
+        let router = turul_a2a::A2aHandler::new(state.clone());
         let req = Request::post("/message:send")
             .header("content-type", "application/json")
             .header("a2a-version", "1.0")
@@ -575,7 +577,7 @@ async fn list_tasks_status_filter_narrows_results() {
     }
 
     // List all — should see 2
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get("/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -584,7 +586,7 @@ async fn list_tasks_status_filter_narrows_results() {
     assert_eq!(body["totalSize"], 2);
 
     // List with status=TASK_STATE_COMPLETED — should see 2 (both completed)
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get("/tasks?status=TASK_STATE_COMPLETED")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -593,7 +595,7 @@ async fn list_tasks_status_filter_narrows_results() {
     assert_eq!(body["totalSize"], 2, "Both tasks should be completed");
 
     // List with status=TASK_STATE_WORKING — should see 0
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/tasks?status=TASK_STATE_WORKING")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -604,7 +606,7 @@ async fn list_tasks_status_filter_narrows_results() {
 
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_invalid_status_returns_400() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks?status=NOT_A_REAL_STATE")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -629,7 +631,7 @@ async fn push_config_list_pagination_through_http() {
     let state = test_state();
 
     // Create a task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -643,7 +645,7 @@ async fn push_config_list_pagination_through_http() {
 
     // Create 5 push configs
     for i in 0..5 {
-        let router = build_router(state.clone());
+        let router = turul_a2a::A2aHandler::new(state.clone());
         let config_body = serde_json::json!({
             "taskId": task_id,
             "url": format!("https://example.com/hook-{i}")
@@ -659,7 +661,7 @@ async fn push_config_list_pagination_through_http() {
     }
 
     // List with pageSize=2 — should paginate
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!(
         "/tasks/{task_id}/pushNotificationConfigs?pageSize=2"
     ))
@@ -680,7 +682,7 @@ async fn push_config_list_pagination_through_http() {
     // Follow the page tokens to the end: 2 + 2 + 1, no repeats, no gaps.
     let mut page_sizes = vec![configs.len()];
     while !token.is_empty() {
-        let router = build_router(state.clone());
+        let router = turul_a2a::A2aHandler::new(state.clone());
         let req = Request::get(format!(
             "/tasks/{task_id}/pushNotificationConfigs?pageSize=2&pageToken={token}"
         ))

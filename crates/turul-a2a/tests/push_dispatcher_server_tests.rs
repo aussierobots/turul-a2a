@@ -10,15 +10,16 @@
 //! These tests close the wiring contract that takes durable commit
 //! events → per-config fan-out → outbound HTTP POST.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request, StatusCode};
-use http_body_util::BodyExt;
 use tokio::sync::Notify;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -74,7 +75,12 @@ impl AgentExecutor for PushCapableExecutor {
 
 /// Register a push config through the HTTP CRUD surface; panics unless
 /// the server accepts it.
-async fn create_push_config(router: &axum::Router, task_id: &str, config_id: &str, url: &str) {
+async fn create_push_config(
+    router: &turul_a2a::A2aHandler,
+    task_id: &str,
+    config_id: &str,
+    url: &str,
+) {
     let body = serde_json::json!({ "id": config_id, "taskId": task_id, "url": url });
     let req = Request::builder()
         .method(Method::POST)
@@ -92,7 +98,7 @@ async fn create_push_config(router: &axum::Router, task_id: &str, config_id: &st
 }
 
 /// Cancel a task through the HTTP surface; panics unless it succeeds.
-async fn cancel_task(router: &axum::Router, task_id: &str) {
+async fn cancel_task(router: &turul_a2a::A2aHandler, task_id: &str) {
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/tasks/{task_id}:cancel"))
@@ -240,7 +246,7 @@ async fn framework_cancel_triggers_push_delivery_with_canceled_state() {
         .push_claim_expiry(Duration::from_secs(5))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     // --- Seed a WORKING task directly in storage ------------------
     let task_id = "task-server-push-cancel";
@@ -268,7 +274,7 @@ async fn framework_cancel_triggers_push_delivery_with_canceled_state() {
         .unwrap();
     let create_resp = router.clone().oneshot(create_req).await.unwrap();
     let status = create_resp.status();
-    let body_bytes = create_resp.into_body().collect().await.unwrap().to_bytes();
+    let body_bytes = create_resp.into_body().collect(usize::MAX).await.unwrap();
     let body_str = String::from_utf8_lossy(&body_bytes);
     assert!(
         status.is_success(),
@@ -288,7 +294,7 @@ async fn framework_cancel_triggers_push_delivery_with_canceled_state() {
         .unwrap();
     let cancel_resp = router.clone().oneshot(cancel_req).await.unwrap();
     assert_eq!(cancel_resp.status(), StatusCode::OK, "cancel must succeed");
-    let cancel_body = cancel_resp.into_body().collect().await.unwrap().to_bytes();
+    let cancel_body = cancel_resp.into_body().collect(usize::MAX).await.unwrap();
     let cancel_json: serde_json::Value = serde_json::from_slice(&cancel_body).unwrap();
     assert_eq!(
         cancel_json["status"]["state"].as_str(),
@@ -447,7 +453,7 @@ async fn dispatcher_paginates_through_all_push_configs() {
         .push_claim_expiry(Duration::from_secs(5))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     // Seed a WORKING task directly so the :cancel path takes the
     // grace-expiry → force-commit branch.
@@ -526,7 +532,7 @@ async fn push_config_create_rejects_unparseable_url() {
         .allow_insecure_push_urls(true)
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     let task_id = "task-bad-url";
     seed_working_task(&storage, task_id).await;
@@ -636,7 +642,7 @@ async fn executor_completion_triggers_push_delivery_with_completed_state() {
         .push_claim_expiry(Duration::from_secs(5))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     // --- Send a non-blocking message so the executor spawns and parks
     let send_body = serde_json::json!({
@@ -659,7 +665,7 @@ async fn executor_completion_triggers_push_delivery_with_completed_state() {
         let resp = router_send.oneshot(req).await.unwrap();
         // Drain the streaming body so the send completes; content is
         // incidental to this test — we only care that the executor ran.
-        let _ = resp.into_body().collect().await.unwrap();
+        let _ = resp.into_body().collect(usize::MAX).await.unwrap();
     });
 
     // --- Wait until exactly one task is registered as WORKING -----
@@ -770,7 +776,7 @@ async fn each_config_receives_its_own_post_with_its_own_auth() {
         .push_claim_expiry(Duration::from_secs(5))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     let task_id = "task-distinct-auth";
     seed_working_task(&storage, task_id).await;
@@ -878,7 +884,7 @@ async fn inline_config_delivers_once(send_path: &str) {
         .push_claim_expiry(Duration::from_secs(5))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     let send_body = serde_json::json!({
         "message": {
@@ -907,7 +913,7 @@ async fn inline_config_delivers_once(send_path: &str) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "{send_path}");
-    let _ = resp.into_body().collect().await.unwrap();
+    let _ = resp.into_body().collect(usize::MAX).await.unwrap();
 
     let reqs = await_exactly_n_requests(&mock, 1, Duration::from_secs(3)).await;
     let posted = posted_task(&reqs[0]);
@@ -978,7 +984,7 @@ async fn builder_outbound_url_validator_refuses_unlisted_webhooks() {
         .push_claim_expiry(Duration::from_secs(5))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     let task_id = "task-server-push-allowlist";
     seed_working_task(&storage, task_id).await;
@@ -1046,7 +1052,7 @@ async fn deleting_a_config_through_the_server_stops_a_cached_delivery() {
         .push_config_cache_ttl(Duration::from_secs(3600))
         .build()
         .expect("server build");
-    let router = server.into_router();
+    let router = server.handler();
 
     let task_id = "task-server-push-cache";
     seed_working_task(&storage, task_id).await;

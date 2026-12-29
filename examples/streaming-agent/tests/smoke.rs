@@ -15,7 +15,6 @@
 //! 4. `TASK_STATE_COMPLETED` is the only status update and the last
 //!    event, and the server closes the stream after it.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -32,30 +31,20 @@ fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
     Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
-}
-
 #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_agent_emits_chunks_then_completes() {
-    let (std_listener, port) = reserve_port();
-    let tokio_listener =
-        tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener");
-
     let server = A2aServer::builder()
         .executor(StreamingExecutor { delay_ms: 0 })
-        .bind(([127, 0, 0, 1], port))
+        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("build server");
-    let router = server.into_router();
+    let bound = server.bind().await.expect("bind ephemeral port");
+    let port = bound.local_addr().port();
 
     // Keep the JoinHandle so we can abort at test end and avoid
     // leaking a background task into the test harness.
     let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(tokio_listener, router).await;
+        let _ = bound.run().await;
     });
 
     let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
