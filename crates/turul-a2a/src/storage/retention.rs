@@ -12,9 +12,10 @@
 //!
 //! Cleanup deletes in bounded batches of `cleanup_batch_size` rows,
 //! committing each batch, so a large backlog does not hold one
-//! long-running transaction (SQL) or the write lock for the whole sweep
-//! (in-memory). A single `cleanup_expired` call still drains everything
-//! eligible; it just does so incrementally.
+//! long-running transaction (SQL). The in-memory store also counts the
+//! rows it only examines, releases its write lock after each batch and
+//! lets other tasks run before the next. A single `cleanup_expired` call
+//! still drains everything eligible; it just does so incrementally.
 
 /// Default number of rows deleted per committed cleanup batch.
 pub const DEFAULT_CLEANUP_BATCH_SIZE: usize = 1000;

@@ -38,6 +38,10 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- With push delivery enabled, the in-memory store could deadlock when a push config was registered while a task status was being committed.
+- A task stream no longer arms a new poll timer each time an event wakes it.
+- With retention enabled, the in-memory store's cleanup no longer rescans the whole store for each batch it deletes, and no longer holds a write lock for longer than one batch of rows. Other requests run between batches.
+- With retention enabled, the in-memory store kept an event sequence counter for every task it had ever held. The counter is now dropped once the task is deleted, its events have expired and no delivery of it is pending or in progress.
 - A stream whose client disconnected kept polling the event store every two seconds until the task next had an event, and every task that had ever been subscribed to stayed in the in-process broker. Both are released when the subscriber goes; the task and its other subscribers go on.
 
 ### Compatibility
