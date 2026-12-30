@@ -92,7 +92,22 @@ The 0.3.0 server (revision f4c31c5) on each backend, measured with the released 
 | stream | 7000 | turul-native-f4c31c5 | 101.5 (101 to 102) | 18,400 (16,175 to 24,279) | 46 (45 to 53) | 1,558 (484 to 2,702) | 160.9 (159.5 to 161.4) | 229.7 (227.9 to 230.5) | 2,848,730 (2,848,552 to 2,849,080) |
 | stream | 7000 | turul-tokio-f4c31c5 | 126 (125 to 127) | 17,976 (17,106 to 23,737) | 43 (42 to 45) | 417 (341 to 1,854) | 136.9 (133.5 to 140.4) | 195.5 (190.7 to 200.5) | 2,846,256 (2,846,068 to 2,846,520) |
 
-# Memory and p99 of fast streams
+# The in-memory store: cleanup and fast streams
+
+On 2026-12-30, turul-rt 7cf613c, turul-a2a before (54a2e39) and after, run alternately, medians of ten runs (`store-sweep.tsv`, `store-sweep.held`). Retention off was measured at 4f167de and retention on at 5124601; the change between them runs only with retention on. p99 is in microseconds, native / Tokio.
+
+| Streams a second | Retention | p99 before | p99 after | Rate kept after (runs of 10, native / Tokio) |
+| ---: | --- | ---: | ---: | --- |
+| 3500 | off | 192 / 188 | 153 / 157 | 10 / 10 |
+| 7000 | off | 19,599 / 18,536 | 154 / 160 | 10 / 10 |
+| 3500 | 2 s | 34,248 / 33,875 | 7,810 / 6,748 | 10 / 10 |
+| 7000 | 2 s | 1,325,310 / 922,537 (rate not kept) | 69,208 / 59,716 | 8 / 10 |
+
+- **The stall at 7000 a second with retention off is gone, and the store's maps were the cause.** The store now keeps tasks, events and counters in `IndexMap`s where it used `HashMap`s. A build with only the other change of that day, to the stream's poll timer, still had a p99 of 18 to 23 ms in five runs. Why the `HashMap`s stalled at that rate is not identified.
+- **Retention costs much less, and still costs.** A cleanup now holds a write lock for at most 16 rows and frees expired tasks outside it. At 3500 a second p99 is still about 40 times that with retention off; at 7000 the server is at the edge of the rate.
+- **An ordered map is not an option for these maps.** A first version used `BTreeMap`, to resume a sweep by key: its string comparisons under the write locks took the server from 228 to 650 µs of CPU for each stream and capped it near 2,450 streams a second.
+
+# Memory and p99 of fast streams (before the change above)
 
 On 2026-12-30, turul-a2a 320398e with turul-rt 7cf613c, the in-memory store, medians of ten runs (`store-growth.tsv`, and `store-growth.held` for what the store held at the end). Both backends; p99 in microseconds. Run length sets how many tasks the store ends with, so a rate and an amount stored can be told apart.
 
