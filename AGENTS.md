@@ -2,7 +2,7 @@
 
 ## Current State
 
-- 7 publish crates (proto, types, server, client, auth, aws-lambda, patterns), 20 example crates, 29 ADRs.
+- 7 publish crates (proto, types, server, client, auth, aws-lambda, patterns), 20 example crates, 34 ADRs.
 - Targets A2A v1.0.1: the vendored `proto/a2a.proto` is byte-identical to upstream `main`, which differs from the v1.0.1 tag only in comments.
 - **Strong for** (server deployment):
   - Durable event coordination: atomic task+event writes with terminal-preservation CAS on all four storage backends (in-memory, SQLite, PostgreSQL, DynamoDB).
@@ -243,6 +243,7 @@ When reviewing plans, docs, or code in this repo, always check:
 ## Commands
 
 ```bash
+scripts/fetch-turul.sh   # once per checkout: turul-rt and turul-http into .turul/
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

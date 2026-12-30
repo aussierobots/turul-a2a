@@ -9,14 +9,15 @@
 //! Streaming methods (`SendStreamingMessage`, `SubscribeToTask`) return SSE responses
 //! with each event wrapped in a JSON-RPC response envelope.
 
-use axum::Json;
-use axum::extract::State;
-use axum::response::IntoResponse;
+use ::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
+use turul_http::{Body, RequestContext, Response};
 
 use turul_a2a_types::wire::jsonrpc as methods;
 
 use crate::error::A2aError;
+use crate::middleware::AuthIdentity;
+use crate::operation::Operation;
 use crate::router::AppState;
 
 /// Path of the JSON-RPC endpoint.
@@ -29,55 +30,59 @@ pub(crate) fn is_jsonrpc_path(path: &str) -> bool {
     path == JSONRPC_PATH || (cfg!(feature = "compat-v03") && path == "/")
 }
 
-/// JSON-RPC 2.0 dispatch handler.
+/// Answer one JSON-RPC 2.0 request.
 ///
-/// POST /jsonrpc — accepts JSON-RPC 2.0 requests and dispatches to core handlers.
-///
-/// Wraps the inner dispatcher with profile-extension activation:
-/// the `A2A-Extensions` request header is parsed up front, a
+/// The `A2A-Extensions` request header is parsed up front: a
 /// `required = true` advertised extension that the client did not
 /// activate trips an `ExtensionSupportRequiredError` response without
 /// dispatching, and on success the activated URIs are echoed back in
 /// the same response header.
-pub async fn jsonrpc_dispatch_handler(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    headers: axum::http::HeaderMap,
+pub(crate) async fn dispatch_request(
+    state: AppState,
+    identity: &AuthIdentity,
+    headers: &HeaderMap,
     body: String,
-) -> axum::response::Response {
-    let echoed = match crate::router::negotiate_profile_extensions(&state, &headers) {
+    cx: &RequestContext,
+) -> Response<Body> {
+    let echoed = match crate::router::negotiate_profile_extensions(&state, headers) {
         Ok(set) => set,
         Err(err) => {
             // The request id is not yet known here; passing `None`
             // produces a JSON-RPC error envelope with `id: null` per
             // §5.1, which is the right shape when the rejection is
             // pre-dispatch.
-            return crate::router::attach_extension_echo(
-                Json(err.to_jsonrpc_error(None)).into_response(),
-                &std::collections::HashSet::new(),
-            );
+            return reply(&err.to_jsonrpc_error(None));
         }
     };
-    let response =
-        jsonrpc_dispatch_inner(State(state), axum::Extension(ctx), headers, body, &echoed).await;
+    let response = jsonrpc_dispatch_inner(state, identity, headers, body, &echoed, cx).await;
     crate::router::attach_extension_echo(response, &echoed)
 }
 
+/// A JSON-RPC response travels as `200`, errors included.
+fn reply(value: &Value) -> Response<Body> {
+    crate::router::json_response(StatusCode::OK, value)
+}
+
+/// A notification is never answered.
+fn no_reply() -> Response<Body> {
+    crate::router::empty_response(StatusCode::NO_CONTENT)
+}
+
 async fn jsonrpc_dispatch_inner(
-    State(state): State<AppState>,
-    axum::Extension(ctx): axum::Extension<crate::middleware::RequestContext>,
-    #[cfg_attr(not(feature = "compat-v03"), allow(unused_variables))]
-    headers: axum::http::HeaderMap,
+    state: AppState,
+    identity: &AuthIdentity,
+    #[cfg_attr(not(feature = "compat-v03"), allow(unused_variables))] headers: &HeaderMap,
     body: String,
     negotiated_extensions: &std::collections::HashSet<String>,
-) -> axum::response::Response {
-    let owner = ctx.identity.owner().to_string();
-    let claims = ctx.identity.claims().cloned();
+    cx: &RequestContext,
+) -> Response<Body> {
+    let owner = identity.owner().to_string();
+    let claims = identity.claims().cloned();
     // 1. Parse JSON
     let value: Value = match serde_json::from_str(&body) {
         Ok(v) => v,
         Err(_) => {
-            return Json(jsonrpc_error(Value::Null, -32700, "Parse error", None)).into_response();
+            return reply(&jsonrpc_error(Value::Null, -32700, "Parse error", None));
         }
     };
 
@@ -85,33 +90,31 @@ async fn jsonrpc_dispatch_inner(
     let jsonrpc = value.get("jsonrpc").and_then(|v| v.as_str());
     if jsonrpc != Some("2.0") {
         let id = value.get("id").cloned().unwrap_or(Value::Null);
-        return Json(jsonrpc_error(
+        return reply(&jsonrpc_error(
             id,
             -32600,
             "Invalid Request: missing or wrong jsonrpc version",
             None,
-        ))
-        .into_response();
+        ));
     }
 
     let raw_method = match value.get("method").and_then(|v| v.as_str()) {
         Some(m) => m,
         None => {
             let id = value.get("id").cloned().unwrap_or(Value::Null);
-            return Json(jsonrpc_error(
+            return reply(&jsonrpc_error(
                 id,
                 -32600,
                 "Invalid Request: missing method",
                 None,
-            ))
-            .into_response();
+            ));
         }
     };
 
     // Method resolution: canonical v1.0 pass-through, or v0.3 compat normalization
     #[cfg(feature = "compat-v03")]
     let method = {
-        let mode = crate::compat_v03::detect_compat_mode(raw_method, &headers);
+        let mode = crate::compat_v03::detect_compat_mode(raw_method, headers);
         if mode == crate::compat_v03::CompatMode::V03 {
             let normalized = crate::compat_v03::maybe_normalize_method(raw_method, mode);
             tracing::info!(
@@ -137,13 +140,12 @@ async fn jsonrpc_dispatch_inner(
     // The rejection response carries `id: null` per JSON-RPC 2.0 §5.1
     // (id MUST be Null when the request id cannot be detected/used).
     if !is_notification && id.is_null() {
-        return Json(jsonrpc_error(
+        return reply(&jsonrpc_error(
             Value::Null,
             -32600,
             "Invalid Request: id must be a string or number",
             None,
-        ))
-        .into_response();
+        ));
     }
 
     // 4. Validate params: must be object, null, or absent. Arrays/scalars are -32602.
@@ -154,22 +156,21 @@ async fn jsonrpc_dispatch_inner(
         Some(Value::Object(_)) => value.get("params").cloned().unwrap(),
         Some(_) => {
             if is_notification {
-                return axum::http::StatusCode::NO_CONTENT.into_response();
+                return no_reply();
             }
-            return Json(jsonrpc_error(
+            return reply(&jsonrpc_error(
                 id,
                 -32602,
                 "Invalid params: params must be an object",
                 None,
-            ))
-            .into_response();
+            ));
         }
     };
 
     // A2A v0.3 compat: normalize params (role enums, part formats) before dispatch
     #[cfg(feature = "compat-v03")]
     {
-        let mode = crate::compat_v03::detect_compat_mode(raw_method, &headers);
+        let mode = crate::compat_v03::detect_compat_mode(raw_method, headers);
         crate::compat_v03::maybe_normalize_params(&mut params, mode);
     }
 
@@ -186,15 +187,15 @@ async fn jsonrpc_dispatch_inner(
             crate::profile_dispatch::check_skill_invocation_request(negotiated_extensions, &params)
     {
         if is_notification {
-            return axum::http::StatusCode::NO_CONTENT.into_response();
+            return no_reply();
         }
-        return Json(e.to_jsonrpc_error(Some(&id))).into_response();
+        return reply(&e.to_jsonrpc_error(Some(&id)));
     }
 
     // 6. Streaming methods return SSE directly (bypass normal dispatch)
     if method == methods::SEND_STREAMING_MESSAGE || method == methods::SUBSCRIBE_TO_TASK {
         if is_notification {
-            return axum::http::StatusCode::NO_CONTENT.into_response();
+            return no_reply();
         }
 
         return match dispatch_streaming(
@@ -206,11 +207,12 @@ async fn jsonrpc_dispatch_inner(
             negotiated_extensions,
             params,
             id.clone(),
+            cx,
         )
         .await
         {
             Ok(response) => response,
-            Err(e) => Json(e.to_jsonrpc_error(Some(&id))).into_response(),
+            Err(e) => reply(&e.to_jsonrpc_error(Some(&id))),
         };
     }
 
@@ -228,7 +230,7 @@ async fn jsonrpc_dispatch_inner(
             params,
         )
         .await;
-        return axum::http::StatusCode::NO_CONTENT.into_response();
+        return no_reply();
     }
 
     // Route known non-streaming methods through turul-rpc when the id and
@@ -300,10 +302,10 @@ async fn jsonrpc_dispatch_inner(
             .expect("JsonRpcMessage serialization is infallible for in-memory values");
         #[cfg(feature = "compat-v03")]
         {
-            let mode = crate::compat_v03::detect_compat_mode(raw_method, &headers);
+            let mode = crate::compat_v03::detect_compat_mode(raw_method, headers);
             crate::compat_v03::maybe_normalize_response(&mut response, mode);
         }
-        return Json(response).into_response();
+        return reply(&response);
     }
 
     // Fallback: direct dispatch for unknown methods and non-i64 numeric ids.
@@ -324,20 +326,20 @@ async fn jsonrpc_dispatch_inner(
             let mut response = jsonrpc_success(id, value);
             #[cfg(feature = "compat-v03")]
             {
-                let mode = crate::compat_v03::detect_compat_mode(raw_method, &headers);
+                let mode = crate::compat_v03::detect_compat_mode(raw_method, headers);
                 crate::compat_v03::maybe_normalize_response(&mut response, mode);
             }
-            Json(response).into_response()
+            reply(&response)
         }
         Err(ref e) if matches!(e, A2aError::InvalidRequest { message } if message == "Method not found") => {
-            Json(jsonrpc_error(id, -32601, "Method not found", None)).into_response()
+            reply(&jsonrpc_error(id, -32601, "Method not found", None))
         }
-        Err(e) => Json(e.to_jsonrpc_error(Some(&id))).into_response(),
+        Err(e) => reply(&e.to_jsonrpc_error(Some(&id))),
     }
 }
 
 /// Adapter from turul-rpc's typed handler trait into A2A's existing dispatch
-/// table. The outer handler (`jsonrpc_dispatch_handler`) guarantees by
+/// table. The outer handler (`dispatch_request`) guarantees by
 /// construction that `method` is a known non-streaming A2A method, that
 /// `params` is `RequestParams::Object`, and that `session_context` carries
 /// tenant/owner/claims/activatedExtensions under those keys.
@@ -432,6 +434,23 @@ async fn dispatch(
     }
 }
 
+/// The operation a request body asks for, read ahead of dispatch to choose its class.
+pub(crate) fn operation_of(body: &str, headers: &http::HeaderMap) -> Option<Operation> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        method: String,
+    }
+    let method = serde_json::from_str::<Envelope>(body).ok()?.method;
+    #[cfg(feature = "compat-v03")]
+    let method = crate::compat_v03::maybe_normalize_method(
+        &method,
+        crate::compat_v03::detect_compat_mode(&method, headers),
+    );
+    #[cfg(not(feature = "compat-v03"))]
+    let _ = headers;
+    Operation::from_jsonrpc_method(&method)
+}
+
 // =========================================================
 // JSON-RPC streaming dispatch
 // =========================================================
@@ -446,7 +465,8 @@ async fn dispatch_streaming(
     activated_extensions: &std::collections::HashSet<String>,
     params: Value,
     request_id: Value,
-) -> Result<axum::response::Response, A2aError> {
+    cx: &RequestContext,
+) -> Result<Response<Body>, A2aError> {
     match method {
         methods::SEND_STREAMING_MESSAGE => {
             dispatch_send_streaming_message(
@@ -457,16 +477,18 @@ async fn dispatch_streaming(
                 activated_extensions,
                 params,
                 request_id,
+                cx,
             )
             .await
         }
         methods::SUBSCRIBE_TO_TASK => {
-            dispatch_subscribe_to_task(state, tenant, owner, params, request_id).await
+            dispatch_subscribe_to_task(state, tenant, owner, params, request_id, cx).await
         }
         _ => Err(A2aError::Internal("Unknown streaming method".into())),
     }
 }
 
+#[allow(clippy::too_many_arguments)] // dispatch glue: all args are request-derived
 async fn dispatch_send_streaming_message(
     state: AppState,
     tenant: &str,
@@ -475,8 +497,9 @@ async fn dispatch_send_streaming_message(
     activated_extensions: &std::collections::HashSet<String>,
     params: Value,
     request_id: Value,
-) -> Result<axum::response::Response, A2aError> {
-    let stream = crate::router::open_send_stream(
+    cx: &RequestContext,
+) -> Result<Response<Body>, A2aError> {
+    let stream = crate::router::send_stream(
         state,
         tenant,
         owner,
@@ -485,7 +508,7 @@ async fn dispatch_send_streaming_message(
         params.to_string(),
     )
     .await?;
-    Ok(jsonrpc_sse_response(stream, request_id))
+    Ok(jsonrpc_sse_response(stream, request_id, cx))
 }
 
 async fn dispatch_subscribe_to_task(
@@ -494,7 +517,8 @@ async fn dispatch_subscribe_to_task(
     owner: &str,
     params: Value,
     request_id: Value,
-) -> Result<axum::response::Response, A2aError> {
+    cx: &RequestContext,
+) -> Result<Response<Body>, A2aError> {
     let task_id = params
         .get("id")
         .and_then(|v| v.as_str())
@@ -502,7 +526,7 @@ async fn dispatch_subscribe_to_task(
             message: "Missing required field: id".into(),
         })?;
     let stream = crate::router::open_subscribe_stream(state, tenant, owner, task_id).await?;
-    Ok(jsonrpc_sse_response(stream, request_id))
+    Ok(jsonrpc_sse_response(stream, request_id, cx))
 }
 
 /// SSE whose every `data:` line is
@@ -512,15 +536,17 @@ async fn dispatch_subscribe_to_task(
 fn jsonrpc_sse_response(
     stream: crate::streaming::task_stream::TaskEventStream,
     request_id: Value,
-) -> axum::response::Response {
-    crate::router::sse_response(stream, move |item| match item {
+    cx: &RequestContext,
+) -> Response<Body> {
+    let frame = move |item: Result<Value, A2aError>| match item {
         Ok(result) => json!({
             "jsonrpc": "2.0",
             "result": result,
             "id": request_id,
         }),
         Err(e) => e.to_jsonrpc_error(Some(&request_id)),
-    })
+    };
+    crate::router::sse_response(stream, frame, cx)
 }
 
 fn method_not_found(_method: &str) -> A2aError {
@@ -546,7 +572,7 @@ async fn dispatch_send_message(
         message: format!("Invalid params: {e}"),
     })?;
     // Reuse the core handler, which returns Json<Value> with SendMessageResponse shape
-    let Json(response) =
+    let response =
         crate::router::core_send_message(state, tenant, owner, claims, activated_extensions, body)
             .await?;
     Ok(response)
@@ -571,7 +597,7 @@ async fn dispatch_get_task(
         });
     }
 
-    let Json(response) =
+    let response =
         crate::router::core_get_task(state, tenant, owner, &request.id, request.history_length)
             .await?;
     Ok(response)
@@ -589,7 +615,7 @@ async fn dispatch_list_tasks(
         })?;
     let query = crate::router::ListTasksQuery::from_proto(&request)?;
 
-    let Json(response) = crate::router::core_list_tasks(state, tenant, owner, &query).await?;
+    let response = crate::router::core_list_tasks(state, tenant, owner, &query).await?;
     Ok(response)
 }
 
@@ -607,7 +633,7 @@ async fn dispatch_cancel_task(
         })?
         .to_string();
 
-    let Json(response) = crate::router::core_cancel_task(state, tenant, owner, &id).await?;
+    let response = crate::router::core_cancel_task(state, tenant, owner, &id).await?;
     Ok(response)
 }
 
@@ -637,7 +663,7 @@ async fn dispatch_create_push_config(
         message: format!("Invalid params: {e}"),
     })?;
 
-    let Json(response) =
+    let response =
         crate::router::core_create_push_config(state, tenant, owner, &task_id, body).await?;
     Ok(response)
 }
@@ -663,8 +689,7 @@ async fn dispatch_get_push_config(
         })?
         .to_string();
 
-    let Json(response) =
-        crate::router::core_get_push_config(state, tenant, owner, &task_id, &id).await?;
+    let response = crate::router::core_get_push_config(state, tenant, owner, &task_id, &id).await?;
     Ok(response)
 }
 
@@ -693,7 +718,7 @@ async fn dispatch_list_push_configs(
             .map(|s| s.to_string()),
     };
 
-    let Json(response) =
+    let response =
         crate::router::core_list_push_configs(state, tenant, owner, &task_id, &query).await?;
     Ok(response)
 }
@@ -719,7 +744,7 @@ async fn dispatch_delete_push_config(
         })?
         .to_string();
 
-    let Json(response) =
+    let response =
         crate::router::core_delete_push_config(state, tenant, owner, &task_id, &id).await?;
     Ok(response)
 }
@@ -736,6 +761,22 @@ fn jsonrpc_success(id: Value, result: Value) -> Value {
     })
 }
 
+/// The answer to a call whose task failed, under the id the call carried.
+pub(crate) fn send_failed(body: &str, error: turul_rt_core::JoinError) -> Response<Body> {
+    let id = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|request| request.get("id").cloned())
+        .unwrap_or(Value::Null);
+    let error = crate::router::send_task_failed(error);
+    let envelope = jsonrpc_error(id, -32603, &error.to_string(), None);
+    let mut response = Response::new(Body::from(envelope.to_string()));
+    response.headers_mut().insert(
+        ::http::header::CONTENT_TYPE,
+        ::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
 fn jsonrpc_error(id: Value, code: i32, message: &str, data: Option<Value>) -> Value {
     let mut error = json!({
         "code": code,
@@ -749,4 +790,22 @@ fn jsonrpc_error(id: Value, code: i32, message: &str, data: Option<Value>) -> Va
         "id": id,
         "error": error,
     })
+}
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+
+    #[test]
+    fn json_rpc_names_its_work_as_rest_does() {
+        let asked = |method: &str| {
+            let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method});
+            operation_of(&body.to_string(), &http::HeaderMap::new())
+        };
+        assert_eq!(asked("SendMessage"), Some(Operation::SendMessage));
+        assert_eq!(asked("SubscribeToTask"), Some(Operation::SubscribeToTask));
+        assert_eq!(asked("CancelTask"), Some(Operation::CancelTask));
+        assert_eq!(asked("NoSuchMethod"), None);
+        assert_eq!(operation_of("not json", &http::HeaderMap::new()), None);
+    }
 }

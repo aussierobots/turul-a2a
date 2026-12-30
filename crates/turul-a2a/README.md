@@ -7,6 +7,23 @@ Provides the server side of the
 trait, HTTP + JSON-RPC transports, Server-Sent Events streaming, and a
 storage abstraction with four parity-proven backends.
 
+## Serving
+
+`A2aServer::serve(listener)` takes a `turul-rt` listener or a `turul_http` TLS listener and
+returns a `RunningA2aServer`; dropping it stops the server, `shutdown()` drains it first.
+`A2aServer::handler()` gives the same server as a `turul_http::Handler` for an application that
+runs its own; stop that one with `A2aServer::shutdown(grace)`.
+
+On the native backend the server splits work by class. Reads, cancels and subscriptions are
+`Control`; executors are `User`, or `Cpu` through `A2aServerBuilder::executor_class` or
+`AgentExecutor::task_class`. Give a class threads of its own to keep it from waiting:
+
+```rust,ignore
+#[turul_rt::main(control_workers = 1, compute_workers = 4)]
+```
+
+The Tokio backend accepts classes and schedules them all alike.
+
 ## Feature flags
 
 | Flag         | Purpose                                                          |
@@ -24,7 +41,7 @@ Push is strict opt-in at three points:
 
 - **Agent card**: declare `capabilities.pushNotifications = true` (`AgentCardBuilder::push_notifications(true)`); otherwise push-config operations and inline push configs return `PushNotificationNotSupportedError` (A2A v1.0.1 §3.3.4).
 - **Storage**: `InMemoryA2aStorage::new().with_push_dispatch_enabled(true)` (and equivalents per backend) so atomic commits write the pending-dispatch marker.
-- **Builder**: `.push_delivery_store(storage.clone())` to register the consumer.
+- **Builder**: `.push_delivery_store(storage.clone(), transport)` to register the consumer, with a `PushTransport` made from the outbound connector and TLS configuration.
 
 `.storage(storage)` wires the framework's storage traits (task storage, event store, atomic store, push delivery store, cancellation supervisor) from a single backend. Cross-instance correctness for streaming and push delivery requires they all live on the same backend; the builder enforces this.
 
@@ -71,9 +88,9 @@ cargo run -p grpc-agent --bin grpc-client -- stream "hello"
 ```
 
 All 11 `lf.a2a.v1.A2AService` RPCs are served via
-`A2aServer::into_tonic_router()`, or `A2aServer::into_routers()` to
-serve HTTP and gRPC from one process over one shared server state.
-Both always layer the same Tower auth stack as the HTTP path.
+`A2aServer::grpc_router()`; `A2aServer::handler()` gives the HTTP side
+of the same server, so one process serves both over one shared state.
+Both run the same auth middleware.
 Streaming consumes the same durable event store and stream contract
 as SSE. `grpc-reflection` and
 `grpc-health` are optional sub-features.

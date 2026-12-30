@@ -5142,9 +5142,8 @@ pub async fn test_config_registered_at_or_after_event_not_eligible(
 ///
 /// NOTE: this test covers only the simple sequential ordering and
 /// does NOT exercise the interleaving race between `create_config`'s
-/// CAS read and CAS write. The interleaving case is pinned by
-/// `test_create_config_cas_retries_under_interleaving` (in-memory
-/// backend only, with a test instrumentation hook). For SQL and
+/// CAS read and CAS write. The in-memory backend pins it with
+/// `no_commit_lands_while_a_config_is_being_stamped`. For SQL and
 /// DynamoDB, the CAS race is protected by their native transaction
 /// mechanisms — SQLite's conditional UPDATE detection, PostgreSQL's
 /// SERIALIZABLE isolation with SQLSTATE 40001 retry, DynamoDB's
@@ -5673,4 +5672,124 @@ pub async fn test_delete_task_removes_artifact_records(storage: &dyn A2aTaskStor
         task.artifacts().is_empty(),
         "recreated task must not inherit artifacts from its deleted predecessor"
     );
+}
+
+/// A task's push configs go with it when retention deletes it, unless a
+/// delivery of it is still outstanding. A live task keeps its configs, and
+/// so does another tenant's task of the same id.
+///
+/// Call with a store configured for a 1-second task and event TTL.
+pub async fn test_cleanup_removes_the_push_configs_of_deleted_tasks(
+    atomic: &dyn A2aAtomicStore,
+    events: &dyn A2aEventStore,
+    configs: &dyn A2aPushNotificationStorage,
+    deliveries: &dyn crate::push::A2aPushDeliveryStore,
+) {
+    let done = [("a", "cfg-done"), ("a", "cfg-owed")];
+    let live = [("a", "cfg-live"), ("b", "cfg-done")];
+    for (tenant, id) in done.iter().chain(&live) {
+        atomic
+            .create_task_with_events(tenant, "owner", make_task(id, "ctx-cfg"), vec![])
+            .await
+            .unwrap();
+        configs
+            .create_config(
+                tenant,
+                turul_a2a_proto::TaskPushNotificationConfig {
+                    tenant: (*tenant).into(),
+                    id: "cfg".into(),
+                    task_id: (*id).into(),
+                    url: "https://example.invalid/retention".into(),
+                    token: String::new(),
+                    authentication: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    for (tenant, id) in done {
+        for state in [TaskState::Working, TaskState::Completed] {
+            atomic
+                .update_task_status_with_events(tenant, id, "owner", TaskStatus::new(state), vec![])
+                .await
+                .unwrap();
+        }
+    }
+    deliveries
+        .record_pending_dispatch("a", "owner", "cfg-owed", 1)
+        .await
+        .unwrap();
+
+    let has = |tenant: &'static str, id: &'static str| async move {
+        configs
+            .get_config(tenant, id, "cfg")
+            .await
+            .unwrap()
+            .is_some()
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    events.cleanup_expired().await.unwrap();
+
+    assert!(!has("a", "cfg-done").await, "deleted task's config");
+    assert!(has("a", "cfg-owed").await, "a delivery is still owed");
+    for (tenant, id) in live {
+        assert!(has(tenant, id).await, "{tenant}/{id} is live");
+    }
+
+    deliveries
+        .delete_pending_dispatch("a", "cfg-owed", 1)
+        .await
+        .unwrap();
+    events.cleanup_expired().await.unwrap();
+    assert!(!has("a", "cfg-owed").await, "nothing is owed any more");
+}
+
+/// A task that outlives its events keeps numbering from where it was. A
+/// number used twice would be skipped by a subscriber that had already read
+/// it, and its push delivery would look already made.
+///
+/// Call with a store configured for a 1-second event TTL and no task TTL.
+pub async fn test_sequence_continues_after_a_retained_tasks_events_expire(
+    atomic: &dyn A2aAtomicStore,
+    events: &dyn A2aEventStore,
+) {
+    let (tenant, id) = ("default", "seq-kept");
+    let event = || make_status_event_for(id, "ctx-seq", "TASK_STATE_WORKING");
+    atomic
+        .create_task_with_events(tenant, "owner", make_task(id, "ctx-seq"), vec![event()])
+        .await
+        .unwrap();
+    assert_eq!(events.append_event(tenant, id, event()).await.unwrap(), 2);
+
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    events.cleanup_expired().await.unwrap();
+    assert!(
+        events
+            .get_events_after(tenant, id, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(events.latest_sequence(tenant, id).await.unwrap(), 2);
+
+    let (_, sequences) = atomic
+        .update_task_status_with_events(
+            tenant,
+            id,
+            "owner",
+            TaskStatus::new(TaskState::Working),
+            vec![event()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sequences, [3]);
+    assert_eq!(events.append_event(tenant, id, event()).await.unwrap(), 4);
+    let later: Vec<u64> = events
+        .get_events_after(tenant, id, 2)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(seq, _)| seq)
+        .collect();
+    assert_eq!(later, [3, 4]);
 }

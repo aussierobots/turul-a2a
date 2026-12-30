@@ -16,43 +16,44 @@
 //!   conversation.
 //! - Same artifact name across versions, new `artifactId` per task.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use conversation_agent::{ARTIFACT_ID_V1, ARTIFACT_ID_V2, ARTIFACT_NAME, ConversationExecutor};
+use std::sync::Arc;
 use turul_a2a::A2aServer;
 use turul_a2a_client::{A2aClient, MessageBuilder};
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_native::Runtime)]
 async fn refinement_creates_new_task_in_same_context_with_new_artifact_id() {
-    let (std_listener, port) = reserve_port();
-    let tokio_listener =
-        tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener");
     let server = A2aServer::builder()
         .executor(ConversationExecutor)
-        .bind(([127, 0, 0, 1], port))
         .build()
         .expect("build server");
-    let router = server.into_router();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(tokio_listener, router).await;
-    });
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let server_handle = server.serve(listener).expect("serve");
+    let port = server_handle.local_addr().port();
 
-    let client = A2aClient::new(format!("http://127.0.0.1:{port}"));
+    let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
     eprintln!();
     eprintln!("=== TURN 1 — originate the task ===");
     let req1 = MessageBuilder::new()
         .text("a sailboat on the ocean")
         .build();
-    let task1 = tokio::time::timeout(Duration::from_secs(5), client.send_message(req1))
+    let task1 = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), client.send_message(req1))
         .await
         .expect("turn1 in time")
         .expect("turn1 ok")
@@ -80,7 +81,8 @@ async fn refinement_creates_new_task_in_same_context_with_new_artifact_id() {
         .context_id(&context_id)
         .reference_task_ids([&task1_id])
         .build();
-    let task2 = tokio::time::timeout(Duration::from_secs(5), client.send_message(req2))
+    let task2 = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), client.send_message(req2))
         .await
         .expect("turn2 in time")
         .expect("turn2 ok")
@@ -135,5 +137,5 @@ async fn refinement_creates_new_task_in_same_context_with_new_artifact_id() {
         "v2 artifact body must reference task1.id; got: {v2_body}"
     );
 
-    server_handle.abort();
+    drop(server_handle);
 }

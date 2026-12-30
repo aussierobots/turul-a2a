@@ -1,19 +1,14 @@
 //! A2A transport compliance middleware.
 //!
 //! Validates the `A2A-Version` service parameter and the Content-Type of
-//! POST requests. Runs as the outermost Tower layer, before auth.
+//! POST requests. Runs first, before auth.
 //!
 //! Rejections on the JSON-RPC endpoint are JSON-RPC error envelopes (HTTP
 //! 200, `id: null` because the body has not been read); every other path
 //! gets the HTTP+JSON error body.
 
-use std::task::{Context, Poll};
-
-use axum::body::Body;
-use axum::response::IntoResponse;
-use http::{Request, Response};
-use tower::{Layer, Service};
 use turul_a2a_types::wire::protocol;
+use turul_http::{Body, Request, Response};
 
 use crate::error::A2aError;
 
@@ -93,77 +88,61 @@ fn is_accepted_json_media_type(content_type: &str) -> bool {
         || media_type.eq_ignore_ascii_case(protocol::MEDIA_TYPE_A2A_JSON)
 }
 
-/// Tower Layer for A2A transport compliance.
-#[derive(Clone)]
-pub struct TransportComplianceLayer;
-
-impl<S> Layer<S> for TransportComplianceLayer {
-    type Service = TransportComplianceService<S>;
-
-    fn layer(&self, inner: S) -> Self::Service {
-        TransportComplianceService { inner }
-    }
+/// The transport rules for one request: what it must satisfy, and how its response is labelled.
+pub(crate) struct Compliance {
+    jsonrpc: bool,
+    content_type: Option<&'static str>,
+    vary: &'static str,
 }
 
-/// Service produced by [`TransportComplianceLayer`]; wraps an inner service with the A2A transport checks.
-#[derive(Clone)]
-pub struct TransportComplianceService<S> {
-    inner: S,
-}
-
-impl<S> Service<Request<Body>> for TransportComplianceService<S>
-where
-    S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
-    S::Future: Send,
-{
-    type Response = Response<Body>;
-    type Error = S::Error;
-    type Future = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
-    >;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(cx)
+impl Compliance {
+    pub(crate) fn of<B>(req: &Request<B>) -> Self {
+        // The JSON-RPC binding is `application/json` for requests and
+        // responses (spec Section 9.1); `application/a2a+json` belongs
+        // to the HTTP+JSON binding (Section 11.1). The discovery card
+        // is version-independent, so only `Accept` decides its type;
+        // other v0.3 requests keep `application/json`.
+        let path = req.uri().path();
+        let jsonrpc = crate::jsonrpc::is_jsonrpc_path(path);
+        let discovery = super::is_bypass_path(path);
+        let content_type = if discovery && names_media_type(req, AGENT_CARD_MEDIA_TYPE) {
+            Some(AGENT_CARD_MEDIA_TYPE)
+        } else if (discovery || !is_legacy_request(req)) && accepts_a2a_json(req) {
+            Some(protocol::MEDIA_TYPE_A2A_JSON)
+        } else {
+            None
+        };
+        // Under `compat-v03` the version header also selects the type
+        // (a v0.3 request keeps `application/json`), except on the
+        // version-independent discovery card.
+        let vary = if HTTP_SERVES_V03 && !discovery {
+            "Accept, A2A-Version"
+        } else {
+            "Accept"
+        };
+        Self {
+            jsonrpc,
+            content_type,
+            vary,
+        }
     }
 
-    fn call(&mut self, req: Request<Body>) -> Self::Future {
-        let mut inner = self.inner.clone();
-
-        Box::pin(async move {
-            // The JSON-RPC binding is `application/json` for requests and
-            // responses (spec Section 9.1); `application/a2a+json` belongs
-            // to the HTTP+JSON binding (Section 11.1). The discovery card
-            // is version-independent, so only `Accept` decides its type;
-            // other v0.3 requests keep `application/json`.
-            let path = req.uri().path();
-            let jsonrpc = crate::jsonrpc::is_jsonrpc_path(path);
-            let discovery = super::is_bypass_path(path);
-            let content_type = if discovery && names_media_type(&req, AGENT_CARD_MEDIA_TYPE) {
-                Some(AGENT_CARD_MEDIA_TYPE)
-            } else if (discovery || !is_legacy_request(&req)) && accepts_a2a_json(&req) {
-                Some(protocol::MEDIA_TYPE_A2A_JSON)
-            } else {
-                None
-            };
-            // Under `compat-v03` the version header also selects the type
-            // (a v0.3 request keeps `application/json`), except on the
-            // version-independent discovery card.
-            let vary = if HTTP_SERVES_V03 && !discovery {
-                "Accept, A2A-Version"
-            } else {
-                "Accept"
-            };
-            let response = match check_request(&req) {
-                Err(err) if jsonrpc => axum::Json(err.to_jsonrpc_error(None)).into_response(),
-                Err(err) => err.into_response(),
-                Ok(()) => inner.call(req).await?,
-            };
-            Ok(if jsonrpc {
-                response
-            } else {
-                label_json_response(response, content_type, vary)
-            })
+    /// The response that refuses a request breaking the rules, in the binding's error shape.
+    pub(crate) fn refusal<B>(&self, req: &Request<B>) -> Option<Response<Body>> {
+        let error = check_request(req).err()?;
+        Some(if self.jsonrpc {
+            crate::router::json_response(http::StatusCode::OK, &error.to_jsonrpc_error(None))
+        } else {
+            crate::router::error_response(&error)
         })
+    }
+
+    pub(crate) fn label(&self, response: Response<Body>) -> Response<Body> {
+        if self.jsonrpc {
+            response
+        } else {
+            label_json_response(response, self.content_type, self.vary)
+        }
     }
 }
 

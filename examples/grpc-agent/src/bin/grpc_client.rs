@@ -128,7 +128,7 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {

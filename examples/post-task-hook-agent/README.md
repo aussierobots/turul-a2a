@@ -129,20 +129,23 @@ If a real adopter has hooks that may block or panic, two common patterns:
 
 ```rust
 // Bound runtime — drop slow hooks rather than stalling the request.
-let _ = tokio::time::timeout(
-    std::time::Duration::from_millis(50),
-    hook.on_terminal(skill_id, outcome),
-).await;
+let runtime = turul_rt::RuntimeHandle::current();
+let _ = runtime
+    .timeout(
+        std::time::Duration::from_millis(50),
+        hook.on_terminal(skill_id, outcome),
+    )
+    .await;
 
 // Or fire-and-forget — the response returns immediately, hook runs in
-// the background. Note: panics inside `spawn` are caught by tokio, not
-// propagated to the caller.
+// the background. Note: a panic inside `spawn` stays in that task and is
+// not propagated to the caller.
 let h = hook.clone();
 let id = skill_id.to_string();
-tokio::spawn(async move { h.on_terminal(&id, owned_outcome).await; });
+runtime.spawn(async move { h.on_terminal(&id, owned_outcome).await; });
 ```
 
-The `tokio::spawn` shape needs `'static` lifetimes, so the outcome must be
+The `spawn` shape needs `'static` lifetimes, so the outcome must be
 cloned/owned before the spawn — that's a real design constraint the simple
 inline shape does not have.
 

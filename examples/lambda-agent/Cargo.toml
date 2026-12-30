@@ -13,16 +13,18 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+turul-rt = { workspace = true, features = ["tokio"] }
 turul-a2a = { workspace = true }
 turul-a2a-aws-lambda = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 lambda_runtime = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+turul-rt-tokio = { workspace = true }
 lambda_http = { workspace = true }

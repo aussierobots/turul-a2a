@@ -11,6 +11,7 @@
 //! terminal StatusUpdate.
 
 use std::time::Duration;
+use turul_rt::RuntimeHandle;
 
 use async_trait::async_trait;
 use turul_a2a::card_builder::{AgentCardBuilder, AgentSkillBuilder};
@@ -79,7 +80,10 @@ impl AgentExecutor for StreamingExecutor {
                 .await?;
 
             if i != last_idx && self.delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+                let runtime = RuntimeHandle::current();
+                runtime
+                    .sleep_until(runtime.now() + Duration::from_millis(self.delay_ms))
+                    .await;
             }
         }
 

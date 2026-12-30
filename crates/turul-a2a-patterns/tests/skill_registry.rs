@@ -62,7 +62,7 @@ fn make_agent_skill(id: &str) -> AgentSkill {
 }
 
 /// Positive: register a programmatic skill and look it up.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn register_and_describe_programmatic_skill() {
     let reg = InMemorySkillRegistry::new();
     let handler: Arc<dyn SkillHandler> = Arc::new(Noop);
@@ -82,7 +82,7 @@ async fn register_and_describe_programmatic_skill() {
 }
 
 /// Negative: looking up an unregistered id returns `None`.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn describe_unknown_returns_none() {
     let reg = InMemorySkillRegistry::new();
     let descriptor = reg.describe("missing").await;
@@ -90,7 +90,7 @@ async fn describe_unknown_returns_none() {
 }
 
 /// Surface check: dispatch a handler through the registry's lookup.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn handler_lookup_dispatches_through_dyn() {
     let reg = InMemorySkillRegistry::new();
     let handler: Arc<dyn SkillHandler> = Arc::new(Noop);
@@ -120,7 +120,7 @@ impl SkillHandler for Tagged {
 
 /// An empty skill id is rejected as `InvalidRequest` and nothing is
 /// registered.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn empty_skill_id_is_rejected() {
     let reg = InMemorySkillRegistry::new();
     let err = reg
@@ -133,7 +133,7 @@ async fn empty_skill_id_is_rejected() {
 
 /// Registering an id that is already present replaces both the
 /// descriptor and the handler (last registration wins).
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn duplicate_skill_id_overwrites_previous_registration() {
     let reg = InMemorySkillRegistry::new();
     reg.register_programmatic(
@@ -162,7 +162,7 @@ async fn duplicate_skill_id_overwrites_previous_registration() {
 }
 
 /// `list` returns every registered descriptor, ordered by id.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_returns_all_descriptors_ordered_by_id() {
     let reg = InMemorySkillRegistry::new();
     assert!(reg.list().await.is_empty());

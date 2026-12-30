@@ -25,15 +25,14 @@ mod common;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::Router;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::util::ServiceExt;
+use turul_a2a::A2aHandler;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::server::RuntimeConfig;
 use turul_a2a::server::in_flight::InFlightRegistry;
 use turul_a2a::storage::{A2aPushNotificationStorage, A2aStorageError, InMemoryA2aStorage};
@@ -95,6 +94,7 @@ fn base_state() -> AppState {
         cancellation_supervisor: Arc::new(s),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -107,10 +107,10 @@ fn lambda_like_state() -> AppState {
     state
 }
 
-async fn json_response(router: Router, req: Request<Body>) -> (u16, serde_json::Value) {
+async fn json_response(router: A2aHandler, req: Request<Body>) -> (u16, serde_json::Value) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&body).unwrap_or(serde_json::json!({}));
     (status, json)
 }
@@ -135,9 +135,9 @@ fn send_request_body(configuration: serde_json::Value) -> String {
 // return_immediately=true refused where the runtime cannot honour it
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_return_immediately_rejected_http() {
-    let router = build_router(lambda_like_state());
+    let router = turul_a2a::A2aHandler::new(lambda_like_state());
     let body = send_request_body(serde_json::json!({"returnImmediately": true}));
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
@@ -164,9 +164,9 @@ async fn send_message_return_immediately_rejected_http() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_return_immediately_rejected_jsonrpc() {
-    let router = build_router(lambda_like_state());
+    let router = turul_a2a::A2aHandler::new(lambda_like_state());
     let rpc_body = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -195,13 +195,13 @@ async fn send_message_return_immediately_rejected_jsonrpc() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_return_immediately_rejected_persists_no_task() {
     // The Lambda reject path must abort BEFORE any storage write — no
     // task row created.
     let state = lambda_like_state();
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let body = send_request_body(serde_json::json!({"returnImmediately": true}));
     let req = Request::post("/message:send")
@@ -231,11 +231,11 @@ async fn send_message_return_immediately_rejected_persists_no_task() {
 // Inline push config registration
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_http() {
     let state = base_state();
     let push_storage = state.push_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let body = send_request_body(serde_json::json!({
         "taskPushNotificationConfig": {
@@ -274,11 +274,11 @@ async fn send_message_inline_push_config_http() {
     assert_eq!(page.configs[0].task_id, task_id);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_jsonrpc() {
     let state = base_state();
     let push_storage = state.push_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let rpc_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -313,13 +313,13 @@ async fn send_message_inline_push_config_jsonrpc() {
     assert_eq!(page.configs[0].url, "https://example.test/webhook2");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_invalid_url() {
     // Inline push config URL validation: malformed URL returns 400
     // BEFORE any storage write. No task persisted on this path.
     let state = base_state();
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let body = send_request_body(serde_json::json!({
         "taskPushNotificationConfig": {"url": "not a url"},
@@ -348,12 +348,12 @@ async fn send_message_inline_push_config_invalid_url() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_missing_url() {
     // Empty url string must also be rejected up front.
     let state = base_state();
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let body = send_request_body(serde_json::json!({
         "taskPushNotificationConfig": {"url": ""},
@@ -468,10 +468,11 @@ async fn inline_push_config_storage_failure_compensates(send_path: &str) {
         cancellation_supervisor: inner.clone(),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let body = send_request_body(serde_json::json!({
         "taskPushNotificationConfig": {"url": "https://example.test/webhook-fails"},
@@ -540,22 +541,22 @@ async fn inline_push_config_storage_failure_compensates(send_path: &str) {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_inline_push_config_storage_failure_compensates() {
     inline_push_config_storage_failure_compensates("/message:send").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_inline_push_config_storage_failure_compensates() {
     inline_push_config_storage_failure_compensates("/message:stream").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_inline_push_config_registers() {
     let state = base_state();
     let push_storage = state.push_storage.clone();
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let body = send_request_body(serde_json::json!({
         "taskPushNotificationConfig": {"url": "https://example.test/stream-hook"},
@@ -567,7 +568,7 @@ async fn streaming_send_inline_push_config_registers() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
-    let _ = resp.into_body().collect().await.unwrap();
+    let _ = resp.into_body().collect(usize::MAX).await.unwrap();
 
     let page = task_storage
         .list_tasks(turul_a2a::storage::TaskFilter {
@@ -588,12 +589,12 @@ async fn streaming_send_inline_push_config_registers() {
     assert_eq!(configs.configs[0].task_id, task_id);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_inline_push_config_invalid_url_persists_no_task() {
     for url in ["not a url", ""] {
         let state = base_state();
         let task_storage = state.task_storage.clone();
-        let router = build_router(state);
+        let router = turul_a2a::A2aHandler::new(state);
 
         let body = send_request_body(serde_json::json!({
             "taskPushNotificationConfig": {"url": url},
@@ -622,7 +623,7 @@ async fn streaming_send_inline_push_config_invalid_url_persists_no_task() {
 // history_length tri-state
 // ---------------------------------------------------------------------------
 
-async fn send_and_get_task(router: Router, body: String) -> serde_json::Value {
+async fn send_and_get_task(router: A2aHandler, body: String) -> serde_json::Value {
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -697,7 +698,7 @@ async fn continuation_history(
     state.executor = Arc::new(MultiTurnExecutor);
     let task_storage = state.task_storage.clone();
     let in_flight = state.in_flight.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let first = send_and_get_task(router.clone(), turn_body(None, "one", None, false)).await;
     let task_id = first
@@ -745,7 +746,7 @@ async fn continuation_history(
     unreachable!()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_zero_empties_response() {
     // Some(0) must EMPTY the response history, not fall through to
     // "no limit" (a2a.proto:150-154).
@@ -753,14 +754,14 @@ async fn send_message_history_length_zero_empties_response() {
     assert!(history.is_empty(), "got {} entries", history.len());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_unset_is_unbounded() {
     // "An unset value means the client does not impose any limit."
     let (history, full) = continuation_history(None, false).await;
     assert_eq!(history, full, "the whole history is returned");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_one_return_immediately() {
     let (history, full) = continuation_history(Some(1), true).await;
     assert_eq!(history.len(), 1);
@@ -778,7 +779,7 @@ async fn send_message_history_length_one_return_immediately() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_history_length_one_blocking() {
     let (history, full) = continuation_history(Some(1), false).await;
     assert_eq!(history.len(), 1);
@@ -806,10 +807,9 @@ mod grpc_inline_push_config {
         let server = turul_a2a::server::A2aServer::builder()
             .executor(NoOpExecutor)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("build");
-        let router = server.into_tonic_router();
+        let router = server.grpc_router().expect("grpc router");
         let handle = tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
@@ -875,7 +875,7 @@ mod grpc_inline_push_config {
             .collect()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_message_inline_push_config_grpc() {
         let (mut client, handle) = serve().await;
         let resp = client
@@ -896,7 +896,7 @@ mod grpc_inline_push_config {
         handle.abort();
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_streaming_message_inline_push_config_grpc() {
         let (mut client, handle) = serve().await;
         let mut stream = client

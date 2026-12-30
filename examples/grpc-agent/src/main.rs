@@ -84,19 +84,16 @@ fn server() -> Result<A2aServer, A2aError> {
     A2aServer::builder()
         .executor(GrpcEchoExecutor)
         .storage(InMemoryA2aStorage::new())
-        // `bind` is unused when we construct the tonic router ourselves,
-        // but the builder requires a value to satisfy validation.
-        .bind(([127, 0, 0, 1], GRPC_PORT))
         .build()
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let addr = format!("127.0.0.1:{GRPC_PORT}").parse()?;
 
-    let router = server()?.into_tonic_router();
+    let router = server()?.grpc_router()?;
 
     println!("gRPC A2A agent listening on {addr}");
     println!();
@@ -132,7 +129,7 @@ mod tests {
     async fn client() -> A2aGrpcClient {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = super::server().unwrap().into_tonic_router();
+        let router = super::server().unwrap().grpc_router().unwrap();
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -166,7 +163,7 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn send_completes_with_the_echo_in_one_artifact() {
         let mut client = client().await;
         let resp = client.send_message(message("hello world")).await.unwrap();
@@ -181,7 +178,7 @@ mod tests {
     /// The stream opens with the Task, then the two chunks of one
     /// artifact (the second appends and is the last chunk), then the
     /// terminal status.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn stream_opens_with_task_then_two_chunks_then_completed() {
         let mut client = client().await;
         let mut stream = client

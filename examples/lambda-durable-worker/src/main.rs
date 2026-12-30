@@ -125,7 +125,7 @@ fn worker_advertised_url() -> String {
         .unwrap_or_else(|| "https://lambda.invalid".to_string())
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Error> {
     tracing_subscriber::fmt()
         .with_env_filter(

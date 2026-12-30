@@ -191,7 +191,7 @@ mod tests {
         ApiKeyMiddleware::new(test_lookup(), "X-API-Key")
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn valid_key_sets_authenticated_identity() {
         let mw = middleware();
         let mut ctx = RequestContext::new();
@@ -203,7 +203,7 @@ mod tests {
         assert!(ctx.identity.claims().is_none(), "API key has no claims");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn missing_key_returns_unauthenticated() {
         let mw = middleware();
         let mut ctx = RequestContext::new();
@@ -217,7 +217,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn empty_key_header_is_missing_credential() {
         let mw = middleware();
         let mut ctx = RequestContext::new();
@@ -232,7 +232,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn invalid_key_returns_unauthenticated() {
         let mw = middleware();
         let mut ctx = RequestContext::new();
@@ -247,7 +247,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn empty_owner_from_lookup_rejected() {
         let mw = middleware();
         let mut ctx = RequestContext::new();
@@ -263,7 +263,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn whitespace_owner_from_lookup_rejected() {
         let mw = middleware();
         let mut ctx = RequestContext::new();

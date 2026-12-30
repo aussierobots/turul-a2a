@@ -166,7 +166,7 @@ Sequence on timeout:
 2. **Cooperative window (soft→hard)**: executor observes cancellation, calls `sink.cancelled(Some("blocking timeout — executor cancelled"))`. Cancelled event commits, framework fires `yielded` with the CANCELED snapshot, blocking send returns CANCELED. Supervisor task still awaits `JoinHandle` to finish unwinding. If the executor instead emits `complete()` or another terminal, same flow with that state.
 3. **Hard deadline elapses** (soft + grace): if `yielded` has not yet fired, framework proceeds to force-abort.
 4. **Force-abort path — race-aware**:
-   a. Call `handle.spawned.abort()` on the `JoinHandle`. Abort is queued; takes effect at the next `.await` in the executor.
+   a. Call `handle.abort()`, which cancels the executor's task scope. Abort is queued; takes effect at the next `.await` in the executor.
    b. Attempt `A2aAtomicStore::update_task_status_with_events(FAILED, reason = "blocking task timed out and did not respond to cancellation")`.
    c. Three possible outcomes:
       - **`Ok(_)` — framework wins the race**: the persisted terminal is `FAILED`. Framework fires `yielded` with the FAILED snapshot. Blocking send returns FAILED.
@@ -238,10 +238,11 @@ struct InFlightHandle {
     /// others observe this flag and skip the send.
     yielded_fired: Arc<AtomicBool>,
 
-    /// The executor's background task handle. Watched by a separate
-    /// supervisor task for cleanup and abort-on-hard-timeout.
+    /// The executor's own child of the server's task scope. The executor
+    /// is spawned on it and the supervisor awaits the `JoinHandle`;
+    /// cancelling the scope aborts the executor.
     /// INDEPENDENT of blocking-send signal path.
-    spawned: JoinHandle<()>,
+    scope: TaskScope,
 }
 ```
 
@@ -490,3 +491,4 @@ These tests gate ADR-010 acceptance and phase-2 completion. All must be green on
 - 2026-10-22 — #11(c) restated: the earlier entry's premise that "a sink-emitted terminal never reaches the hard-deadline CAS" is false — a sink commit that races the hard deadline can land before the framework's FAILED write, which then loses the CAS. The concurrent `CancelTask` writer is kept because it is the deterministic way to force the CAS-loss branch, not because it is the only writer that can reach it.
 - 2026-10-25 — §4.4 supervisor duties restated as implemented, and the panic case implemented. The supervisor never inspected task state on executor exit: a normal return is resolved inside the executor task by the §7.2 rule, and the panic commit R1 described did not exist — a panicking executor left its task WORKING and a blocking send got an internal error. The supervisor now treats a panic as an `Err` return — it commits `FAILED` ("executor panicked") through the sink unless a terminal already closed it — and does nothing on an abort, which the aborting path owns. R1 corrected; test #16 added. Process crashes point at ADR-028.
 - 2026-10-25 — §4.1 "Cancellation observed": a blocking send watches the executor's token and returns a framework-committed terminal (cancel fallback, stall, another instance's CANCELED) by re-reading the task, instead of waiting for the hard deadline; item 4(c) restated, since a framework commit never fired `yielded`. §2 adds `EventSink::heartbeat()` for ADR-029's stall watchdog. Test #17 added.
+- 2026-12-29 — The in-flight handle holds a task scope for its executor in place of the executor's `JoinHandle`, which the supervisor owns (ADR-034).

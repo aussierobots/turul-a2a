@@ -8,7 +8,7 @@ use super::error::MiddlewareError;
 /// Trait implemented by request-scoped middleware that participates in
 /// the framework's auth / authorisation / credential-forwarding plane.
 ///
-/// Runs at the Tower layer before any handler or JSON-RPC dispatch.
+/// Runs before any handler or JSON-RPC dispatch.
 /// Typical implementations:
 /// - Authentication (e.g. `BearerMiddleware`, `ApiKeyMiddleware` in `turul-a2a-auth`)
 /// - Trusted-header authorisation (e.g. `LambdaAuthorizerMiddleware` in `turul-a2a-aws-lambda`)
@@ -16,11 +16,20 @@ use super::error::MiddlewareError;
 ///   onto `ctx.identity.claims` for downstream MCP / A2A calls to consume)
 ///
 /// Non-auth interception (metrics, rate-limiting, tracing) should be a
-/// separate Tower layer composed outside this trait — implementations
+/// separate check ahead of this trait — implementations
 /// here only get a `before_request` callback and the failure surface is
 /// shaped for auth errors (401/403 + `WWW-Authenticate`).
 #[async_trait]
 pub trait A2aMiddleware: Send + Sync {
+    /// Refuses a runtime this middleware cannot work on; `build()` calls it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the current runtime will not do.
+    fn check_runtime(&self) -> Result<(), crate::error::A2aError> {
+        Ok(())
+    }
+
     /// Validate the request and populate identity on the context.
     async fn before_request(&self, ctx: &mut RequestContext) -> Result<(), MiddlewareError>;
 

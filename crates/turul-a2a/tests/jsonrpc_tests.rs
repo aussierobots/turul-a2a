@@ -8,14 +8,13 @@ mod common;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task};
 
@@ -84,6 +83,7 @@ fn test_state() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -98,7 +98,7 @@ fn jsonrpc_request(method: &str, params: serde_json::Value, id: i64) -> String {
     .to_string()
 }
 
-async fn jsonrpc_call(router: axum::Router, body: &str) -> (u16, serde_json::Value) {
+async fn jsonrpc_call(router: turul_a2a::A2aHandler, body: &str) -> (u16, serde_json::Value) {
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -106,7 +106,7 @@ async fn jsonrpc_call(router: axum::Router, body: &str) -> (u16, serde_json::Val
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&bytes).unwrap_or_default();
     (status, json)
 }
@@ -115,42 +115,42 @@ async fn jsonrpc_call(router: axum::Router, body: &str) -> (u16, serde_json::Val
 // JSON-RPC framework errors
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn invalid_json_returns_parse_error() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let (_, body) = jsonrpc_call(router, "not valid json{{{").await;
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["error"]["code"], -32700);
     assert!(body["id"].is_null());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn missing_jsonrpc_field_returns_invalid_request() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = serde_json::json!({"method": "GetTask", "id": 1}).to_string();
     let (_, body) = jsonrpc_call(router, &req).await;
     assert_eq!(body["error"]["code"], -32600);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn wrong_jsonrpc_version_returns_invalid_request() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = serde_json::json!({"jsonrpc": "1.0", "method": "GetTask", "id": 1}).to_string();
     let (_, body) = jsonrpc_call(router, &req).await;
     assert_eq!(body["error"]["code"], -32600);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn missing_method_returns_invalid_request() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = serde_json::json!({"jsonrpc": "2.0", "id": 1}).to_string();
     let (_, body) = jsonrpc_call(router, &req).await;
     assert_eq!(body["error"]["code"], -32600);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unknown_method_returns_method_not_found() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = jsonrpc_request("NonExistentMethod", serde_json::json!({}), 1);
     let (_, body) = jsonrpc_call(router, &req).await;
     assert_eq!(body["error"]["code"], -32601);
@@ -161,9 +161,9 @@ async fn unknown_method_returns_method_not_found() {
 // SendMessage via JSON-RPC — exact method name, response shape
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_returns_send_message_response() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let params = serde_json::json!({
         "message": {
             "messageId": "jrpc-m1",
@@ -187,7 +187,7 @@ async fn send_message_returns_send_message_response() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_with_tenant_in_params() {
     let state = test_state();
     let params = serde_json::json!({
@@ -199,7 +199,7 @@ async fn send_message_with_tenant_in_params() {
         }
     });
     let req = jsonrpc_request("SendMessage", params, 11);
-    let (_, body) = jsonrpc_call(build_router(state.clone()), &req).await;
+    let (_, body) = jsonrpc_call(turul_a2a::A2aHandler::new(state.clone()), &req).await;
     assert!(body.get("error").is_none(), "{body}");
     let task_id = body["result"]["task"]["id"]
         .as_str()
@@ -216,11 +216,15 @@ async fn send_message_with_tenant_in_params() {
         }
         jsonrpc_request("GetTask", params, 12)
     };
-    let (_, body) = jsonrpc_call(build_router(state.clone()), &get(Some("acme"))).await;
+    let (_, body) = jsonrpc_call(
+        turul_a2a::A2aHandler::new(state.clone()),
+        &get(Some("acme")),
+    )
+    .await;
     assert_eq!(body["result"]["id"], task_id.as_str(), "{body}");
 
     for other in [None, Some("other-tenant")] {
-        let (_, body) = jsonrpc_call(build_router(state.clone()), &get(other)).await;
+        let (_, body) = jsonrpc_call(turul_a2a::A2aHandler::new(state.clone()), &get(other)).await;
         assert_eq!(body["error"]["code"], -32001, "tenant {other:?}: {body}");
     }
 
@@ -229,7 +233,10 @@ async fn send_message_with_tenant_in_params() {
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
-    let resp = build_router(state).oneshot(req).await.unwrap();
+    let resp = turul_a2a::A2aHandler::new(state)
+        .oneshot(req)
+        .await
+        .unwrap();
     assert_eq!(resp.status().as_u16(), 200);
 }
 
@@ -237,12 +244,12 @@ async fn send_message_with_tenant_in_params() {
 // GetTask via JSON-RPC
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_via_jsonrpc() {
     let state = test_state();
 
     // Create task via SendMessage
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let params = serde_json::json!({
         "message": {
             "messageId": "jrpc-gt",
@@ -254,7 +261,7 @@ async fn get_task_via_jsonrpc() {
     let task_id = send_body["result"]["task"]["id"].as_str().unwrap();
 
     // GetTask
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let params = serde_json::json!({"id": task_id});
     let (_, body) = jsonrpc_call(router, &jsonrpc_request("GetTask", params, 2)).await;
     assert_eq!(body["id"], 2);
@@ -262,9 +269,9 @@ async fn get_task_via_jsonrpc() {
     assert_eq!(body["result"]["id"].as_str().unwrap(), task_id);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_not_found_returns_a2a_error_with_error_info() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let params = serde_json::json!({"id": "nonexistent"});
     let (_, body) = jsonrpc_call(router, &jsonrpc_request("GetTask", params, 3)).await;
 
@@ -282,9 +289,9 @@ async fn get_task_not_found_returns_a2a_error_with_error_info() {
 // ListTasks via JSON-RPC
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_via_jsonrpc() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let params = serde_json::json!({});
     let (_, body) = jsonrpc_call(router, &jsonrpc_request("ListTasks", params, 4)).await;
 
@@ -300,12 +307,12 @@ async fn list_tasks_via_jsonrpc() {
 // CancelTask via JSON-RPC — TaskNotCancelable maps to -32002
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_completed_task_returns_not_cancelable_error() {
     let state = test_state();
 
     // Create and complete task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let params = serde_json::json!({
         "message": {
             "messageId": "jrpc-ct",
@@ -317,7 +324,7 @@ async fn cancel_completed_task_returns_not_cancelable_error() {
     let task_id = send_body["result"]["task"]["id"].as_str().unwrap();
 
     // Cancel completed task
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let params = serde_json::json!({"id": task_id});
     let (_, body) = jsonrpc_call(router, &jsonrpc_request("CancelTask", params, 5)).await;
 
@@ -331,9 +338,9 @@ async fn cancel_completed_task_returns_not_cancelable_error() {
 // GetExtendedAgentCard via JSON-RPC
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_extended_agent_card_not_configured() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let params = serde_json::json!({});
     let (_, body) = jsonrpc_call(router, &jsonrpc_request("GetExtendedAgentCard", params, 6)).await;
 
@@ -346,17 +353,17 @@ async fn get_extended_agent_card_not_configured() {
 // JSON-RPC response preserves request id
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn response_preserves_request_id() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = jsonrpc_request("ListTasks", serde_json::json!({}), 42);
     let (_, body) = jsonrpc_call(router, &req).await;
     assert_eq!(body["id"], 42);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn string_id_preserved() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "ListTasks",
@@ -372,9 +379,9 @@ async fn string_id_preserved() {
 // Notifications (no id) must not receive a response
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn notification_without_id_returns_empty_body() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     // JSON-RPC 2.0: request without "id" is a notification — server must not reply
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -389,7 +396,7 @@ async fn notification_without_id_returns_empty_body() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
 
     assert_eq!(status, 204, "notification gets 204 No Content");
     assert!(
@@ -399,9 +406,9 @@ async fn notification_without_id_returns_empty_body() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn notification_error_still_suppressed() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     // Notification that would produce an error — still must not reply
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -416,7 +423,7 @@ async fn notification_error_still_suppressed() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
 
     assert_eq!(status, 204, "notification gets 204 No Content");
     assert!(
@@ -429,9 +436,9 @@ async fn notification_error_still_suppressed() {
 // Non-object params must be rejected as invalid params
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn array_params_returns_invalid_params() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "ListTasks",
@@ -446,9 +453,9 @@ async fn array_params_returns_invalid_params() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scalar_params_returns_invalid_params() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "ListTasks",
@@ -463,9 +470,9 @@ async fn scalar_params_returns_invalid_params() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn null_params_treated_as_empty_object() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     // null params should be treated as {} (no params), not rejected
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -485,12 +492,12 @@ async fn null_params_treated_as_empty_object() {
 // JSON-RPC Streaming Tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_streaming_message_returns_sse_with_envelopes() {
     let state = test_state();
     // Kept alive for the stream's lifetime, so its end is the server's
     // decision.
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -558,7 +565,7 @@ async fn jsonrpc_send_streaming_message_returns_sse_with_envelopes() {
     assert_eq!(states, ["TASK_STATE_COMPLETED"]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_subscribe_to_task_returns_task_snapshot_first() {
     let state = test_state();
 
@@ -605,7 +612,7 @@ async fn jsonrpc_subscribe_to_task_returns_task_snapshot_first() {
 
     // Subscribe via JSON-RPC; the router (and so the server state)
     // stays alive for the stream's lifetime.
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "SubscribeToTask",
@@ -643,7 +650,7 @@ async fn jsonrpc_subscribe_to_task_returns_task_snapshot_first() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_subscribe_terminal_task_returns_error() {
     let state = test_state();
 
@@ -678,7 +685,7 @@ async fn jsonrpc_subscribe_terminal_task_returns_error() {
         .unwrap();
 
     // Subscribe to terminal task via JSON-RPC
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req_body = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "SubscribeToTask",
@@ -699,9 +706,9 @@ async fn jsonrpc_subscribe_terminal_task_returns_error() {
 
 /// GetTask params are decoded with the proto3 JSON mapping: a historyLength
 /// that does not fit int32 is an invalid request, not silently wrapped.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_history_length_out_of_int32_range_is_invalid_params() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let params = serde_json::json!({"id": "any", "historyLength": -4294967296_i64});
     let (_, body) = jsonrpc_call(router, &jsonrpc_request("GetTask", params, 9)).await;
     assert_eq!(body["error"]["code"], -32602, "{body}");

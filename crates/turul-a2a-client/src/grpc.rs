@@ -46,6 +46,11 @@ impl A2aGrpcClient {
     ///
     /// Returns `GrpcTransport` if `endpoint` is invalid or the connection cannot be established.
     pub async fn connect(endpoint: impl Into<String>) -> Result<Self, A2aClientError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aClientError::GrpcTransport(
+                "the gRPC client needs a runtime on the Tokio backend".into(),
+            ));
+        }
         let ep = tonic::transport::Endpoint::from_shared(endpoint.into())
             .map_err(|e| A2aClientError::GrpcTransport(e.to_string()))?;
         let channel = ep.connect().await?;

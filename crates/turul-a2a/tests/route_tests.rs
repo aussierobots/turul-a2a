@@ -1,17 +1,18 @@
 //! Route integration tests — verify proto-defined HTTP routes dispatch correctly.
 //!
-//! Uses axum's tower::ServiceExt to test the router without binding a socket.
+//! Calls the server's handler directly, without binding a socket.
+
+mod common;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task, TaskState};
 
@@ -74,28 +75,29 @@ fn test_state() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
 
-async fn response_status(router: axum::Router, req: Request<Body>) -> u16 {
+async fn response_status(router: turul_a2a::A2aHandler, req: Request<Body>) -> u16 {
     let resp = router.oneshot(req).await.unwrap();
     resp.status().as_u16()
 }
 
-async fn response_body(router: axum::Router, req: Request<Body>) -> serde_json::Value {
+async fn response_body(router: turul_a2a::A2aHandler, req: Request<Body>) -> serde_json::Value {
     let resp = router.oneshot(req).await.unwrap();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     serde_json::from_slice(&body).unwrap_or_default()
 }
 
-/// Assert route dispatches to a handler (not axum's empty-body 404).
-/// A handler 404 (TaskNotFound) has a JSON body; axum's 404 is empty.
-async fn assert_route_dispatches(router: axum::Router, req: Request<Body>) {
+/// Assert route dispatches to a handler (not an empty-body 404).
+/// A handler 404 (TaskNotFound) has a JSON body; an unrouted 404 is not.
+async fn assert_route_dispatches(router: turul_a2a::A2aHandler, req: Request<Body>) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
     if status == 404 {
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = resp.into_body().collect(usize::MAX).await.unwrap();
         assert!(
             !body.is_empty(),
             "Route returned 404 with empty body — not registered"
@@ -107,9 +109,9 @@ async fn assert_route_dispatches(router: axum::Router, req: Request<Body>) {
 // Agent Card Discovery — proto line 124, RFC 8615
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_returns_200() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/.well-known/agent-card.json")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -118,9 +120,9 @@ async fn well_known_agent_card_returns_200() {
     assert_eq!(status, 200);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_has_required_fields() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/.well-known/agent-card.json")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -134,9 +136,9 @@ async fn well_known_agent_card_has_required_fields() {
     assert!(body.get("version").is_some(), "AgentCard must have version");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_returns_400_when_not_configured() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/extendedAgentCard")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -150,9 +152,9 @@ async fn extended_agent_card_returns_400_when_not_configured() {
 // Message routes — proto lines 23, 35
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_message_send_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -162,14 +164,14 @@ async fn post_message_send_routes() {
     // `{}` carries no `message`, so the send handler itself rejects it as an
     // invalid request — proof the route reached the handler.
     assert_eq!(resp.status().as_u16(), 400);
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(body["error"]["status"], "INVALID_ARGUMENT");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn post_message_stream_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/message:stream")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -183,9 +185,9 @@ async fn post_message_stream_routes() {
 // Task routes — proto lines 47, 57, 66, 78
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks/some-task-id")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -194,9 +196,9 @@ async fn get_task_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -205,9 +207,9 @@ async fn list_tasks_routes() {
     assert_ne!(status, 404, "GET /tasks must route");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_task_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/tasks/some-id:cancel")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -242,7 +244,10 @@ async fn assert_subscribe_opens_stream(method: &str, tenant: &str) {
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
-    let resp = build_router(state).oneshot(req).await.unwrap();
+    let resp = turul_a2a::A2aHandler::new(state)
+        .oneshot(req)
+        .await
+        .unwrap();
     assert_eq!(resp.status().as_u16(), 200, "{method} {prefix} subscribe");
     let content_type = resp.headers()[http::header::CONTENT_TYPE].to_str().unwrap();
     assert!(
@@ -251,26 +256,26 @@ async fn assert_subscribe_opens_stream(method: &str, tenant: &str) {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_get_and_post_open_stream_on_default_route() {
     assert_subscribe_opens_stream("GET", "").await;
     assert_subscribe_opens_stream("POST", "").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_get_and_post_open_stream_on_tenant_route() {
     assert_subscribe_opens_stream("GET", "acme-corp").await;
     assert_subscribe_opens_stream("POST", "acme-corp").await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_task_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks/some-id:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
-    // Task doesn't exist, so handler returns 404 with body (not axum's empty 404)
+    // Task doesn't exist, so handler returns 404 with body (not an unrouted one)
     assert_route_dispatches(router, req).await;
 }
 
@@ -278,9 +283,9 @@ async fn subscribe_task_routes() {
 // Push notification config routes — proto lines 92-139
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_push_config_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/tasks/t1/pushNotificationConfigs")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -290,9 +295,9 @@ async fn create_push_config_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_push_config_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks/t1/pushNotificationConfigs/c1")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -301,9 +306,9 @@ async fn get_push_config_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_push_configs_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/tasks/t1/pushNotificationConfigs")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -311,9 +316,9 @@ async fn list_push_configs_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn delete_push_config_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::builder()
         .method("DELETE")
         .uri("/tasks/t1/pushNotificationConfigs/c1")
@@ -327,9 +332,9 @@ async fn delete_push_config_routes() {
 // Tenant-prefixed routes — proto additional_bindings
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_message_send_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/acme-corp/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -339,9 +344,9 @@ async fn tenant_message_send_routes() {
     assert_ne!(status, 404, "/{{tenant}}/message:send must route");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_get_task_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/acme-corp/tasks/t1")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -349,9 +354,9 @@ async fn tenant_get_task_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_list_tasks_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/acme-corp/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -360,9 +365,9 @@ async fn tenant_list_tasks_routes() {
     assert_ne!(status, 404, "/{{tenant}}/tasks must route");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_cancel_task_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/acme-corp/tasks/t1:cancel")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -370,9 +375,9 @@ async fn tenant_cancel_task_routes() {
     assert_route_dispatches(router, req).await;
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_extended_agent_card_routes() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/acme-corp/extendedAgentCard")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -385,9 +390,9 @@ async fn tenant_extended_agent_card_routes() {
 // Error response shape — ErrorInfo in HTTP errors
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_error_includes_error_info() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     // Extended agent card is not configured -> should return ErrorInfo
     let req = Request::get("/extendedAgentCard")
         .header("a2a-version", "1.0")
@@ -409,9 +414,9 @@ async fn http_error_includes_error_info() {
 // Nonexistent route returns 404
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unknown_route_returns_router_404() {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::get("/nonexistent/path")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -420,6 +425,6 @@ async fn unknown_route_returns_router_404() {
     assert_eq!(resp.status().as_u16(), 404);
     // The router's own 404 has an empty body; a handler's TaskNotFound
     // would carry a JSON error body.
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     assert!(body.is_empty(), "unmatched route must be the router 404");
 }

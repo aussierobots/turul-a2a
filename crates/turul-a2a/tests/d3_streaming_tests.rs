@@ -13,15 +13,15 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::card_builder::AgentCardBuilder;
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
 use turul_a2a::middleware::MiddlewareStack;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a::streaming::{self, StreamEvent, TaskEventBroker};
 use turul_a2a_types::{Message, Task, TaskState, TaskStatus};
@@ -76,6 +76,7 @@ fn single_instance_state() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -96,6 +97,7 @@ fn two_instances() -> (AppState, AppState) {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
     (make(&s), make(&s))
@@ -149,14 +151,14 @@ async fn create_non_terminal_task(state: &AppState, task_id: &str) {
 // D3-01: Subscribe first event is Task object (spec §3.1.6)
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_subscribe_first_event_is_task_object() {
     let state = single_instance_state();
     create_non_terminal_task(&state, "d3-first-1").await;
 
     // The router (and so the server state) stays alive for the
     // stream's lifetime, as in a running server.
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/tasks/d3-first-1:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -208,7 +210,7 @@ fn commit_input_required_later(state: &AppState, task_id: &str, delay: Duration)
 // D3-05: Cross-instance subscriber/producer (shared store)
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_cross_instance_subscriber_producer() {
     let (state_a, state_b) = two_instances();
     create_non_terminal_task(&state_a, "d3-cross-1").await;
@@ -218,7 +220,7 @@ async fn d3_cross_instance_subscriber_producer() {
     // deliver it.
     // Keep B's state (and its broker) alive for the stream's lifetime,
     // as a running server would.
-    let router_b = build_router(state_b.clone());
+    let router_b = turul_a2a::A2aHandler::new(state_b.clone());
     let req = Request::get("/tasks/d3-cross-1:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -242,12 +244,12 @@ async fn d3_cross_instance_subscriber_producer() {
 // D3-06: No correctness dependence on broker delivery
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_no_broker_correctness_dependency() {
     let state = single_instance_state();
     create_non_terminal_task(&state, "d3-nobroker-1").await;
 
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get("/tasks/d3-nobroker-1:subscribe")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -272,11 +274,11 @@ async fn d3_no_broker_correctness_dependency() {
 // D3-07: Streaming send delivers through the durable store
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn d3_streaming_send_reaches_terminal_through_the_store() {
     let state = single_instance_state();
 
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::post("/message:stream")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")

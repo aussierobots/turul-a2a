@@ -6,12 +6,13 @@ publish = false
 description = "Multi-skill A2A agent demonstrating the skill-invocation dispatcher profile (Message.metadata-keyed routing activated via the A2A-Extensions header)."
 
 [dependencies]
+turul-rt = { workspace = true, features = ["native"] }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 turul-a2a-patterns = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
@@ -19,6 +20,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+turul-rt-tokio = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }

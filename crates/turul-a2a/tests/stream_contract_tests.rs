@@ -29,12 +29,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -237,7 +237,7 @@ fn assert_error_info(details: &Value, reason: Option<&str>, ctx: &str) {
 }
 
 struct Harness {
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     storage: InMemoryA2aStorage,
     gate: Arc<Semaphore>,
     #[cfg(feature = "grpc")]
@@ -267,12 +267,11 @@ async fn harness() -> Harness {
     let server = A2aServer::builder()
         .executor(ScriptAgent { gate: gate.clone() })
         .storage(storage.clone())
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .expect("server build");
     #[cfg(feature = "grpc")]
     {
-        let (router, tonic_router) = server.into_routers();
+        let (router, tonic_router) = (server.handler(), server.grpc_router().expect("grpc router"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let grpc_addr = listener.local_addr().unwrap();
         let grpc = tokio::spawn(async move {
@@ -292,7 +291,7 @@ async fn harness() -> Harness {
     #[cfg(not(feature = "grpc"))]
     {
         Harness {
-            router: server.into_router(),
+            router: server.handler(),
             storage,
             gate,
         }
@@ -322,11 +321,11 @@ fn is_event_stream(resp: &http::Response<Body>) -> bool {
 }
 
 async fn json_body(resp: http::Response<Body>) -> Value {
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     serde_json::from_slice(&body).expect("JSON body")
 }
 
-async fn call(router: &axum::Router, req: Request<Body>) -> http::Response<Body> {
+async fn call(router: &turul_a2a::A2aHandler, req: Request<Body>) -> http::Response<Body> {
     tokio::time::timeout(STREAM_WAIT, router.clone().oneshot(req))
         .await
         .expect("response head within the wait")
@@ -361,7 +360,10 @@ fn jsonrpc_request(method: &str, params: Value, resume: Option<&str>) -> Request
 }
 
 /// The stream's items as `StreamResponse` JSON, after the stream closed.
-async fn http_stream(router: &axum::Router, req: Request<Body>) -> Result<Vec<Value>, Failure> {
+async fn http_stream(
+    router: &turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> Result<Vec<Value>, Failure> {
     let resp = call(router, req).await;
     let status = resp.status().as_u16();
     if !is_event_stream(&resp) {
@@ -376,7 +378,10 @@ async fn http_stream(router: &axum::Router, req: Request<Body>) -> Result<Vec<Va
         .closed())
 }
 
-async fn jsonrpc_stream(router: &axum::Router, req: Request<Body>) -> Result<Vec<Value>, Failure> {
+async fn jsonrpc_stream(
+    router: &turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> Result<Vec<Value>, Failure> {
     let resp = call(router, req).await;
     if !is_event_stream(&resp) {
         let body = json_body(resp).await;
@@ -621,7 +626,7 @@ async fn start_background(
 
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_opens_with_working_task_and_closes_on_completed() {
     let h = harness().await;
     for t in transports() {
@@ -642,7 +647,7 @@ async fn streaming_send_opens_with_working_task_and_closes_on_completed() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_closes_on_input_required_and_continuation_resumes_same_task() {
     let h = harness().await;
     for t in transports() {
@@ -678,7 +683,7 @@ async fn stream_closes_on_input_required_and_continuation_resumes_same_task() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_stays_open_across_auth_required() {
     let h = harness().await;
     for t in transports() {
@@ -697,7 +702,7 @@ async fn stream_stays_open_across_auth_required() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_to_an_unknown_task_is_task_not_found() {
     let h = harness().await;
     for t in transports() {
@@ -709,7 +714,7 @@ async fn send_to_an_unknown_task_is_task_not_found() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_to_a_terminal_task_is_unsupported_operation() {
     let h = harness().await;
     for t in transports() {
@@ -737,7 +742,7 @@ async fn send_to_a_terminal_task_is_unsupported_operation() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_with_a_mismatched_context_is_invalid_request() {
     let h = harness().await;
     for t in transports() {
@@ -764,7 +769,7 @@ async fn send_with_a_mismatched_context_is_invalid_request() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_continuation_infers_the_context_id() {
     let h = harness().await;
     for t in transports() {
@@ -783,7 +788,7 @@ async fn blocking_continuation_infers_the_context_id() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_to_a_submitted_or_working_task_is_unsupported_operation() {
     let h = harness().await;
     for t in transports() {
@@ -829,7 +834,7 @@ async fn send_to_a_submitted_or_working_task_is_unsupported_operation() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_an_input_required_task_yields_the_snapshot_and_closes() {
     let h = harness().await;
     for t in transports() {
@@ -850,7 +855,7 @@ async fn subscribe_to_an_input_required_task_yields_the_snapshot_and_closes() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_a_terminal_or_unknown_task_is_refused() {
     let h = harness().await;
     for t in transports() {
@@ -875,7 +880,7 @@ async fn subscribe_to_a_terminal_or_unknown_task_is_refused() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_a_live_task_delivers_only_later_events() {
     let h = harness().await;
     for t in transports() {
@@ -897,7 +902,7 @@ async fn subscribe_to_a_live_task_delivers_only_later_events() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn follow_up_while_the_executor_is_still_running_is_refused_without_side_effects() {
     let h = harness().await;
     for t in transports() {
@@ -948,7 +953,7 @@ async fn follow_up_while_the_executor_is_still_running_is_refused_without_side_e
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn reconnecting_with_last_event_id_still_opens_with_the_snapshot() {
     let h = harness().await;
     for t in transports() {
@@ -984,7 +989,7 @@ fn chunk_flags(items: &[Value]) -> Vec<(bool, bool)> {
         .collect()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn artifact_chunks_keep_append_and_last_chunk_on_every_transport() {
     let h = harness().await;
     for t in transports() {
@@ -1141,7 +1146,7 @@ fn transports_route_through_the_core_stream() {
     for name in ["jsonrpc.rs", "grpc/streaming.rs"] {
         let text = code(&src.join(name));
         assert!(
-            text.contains("open_send_stream") && text.contains("open_subscribe_stream"),
+            text.contains("send_stream") && text.contains("open_subscribe_stream"),
             "{name} must open both streaming RPCs through the shared core"
         );
     }

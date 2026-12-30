@@ -12,8 +12,8 @@
 //! 3. After `handler.run(...)` returns, the executor invokes the hook
 //!    inline. The hook is best-effort: even if it errored or hung the
 //!    skill response would still surface to the caller. Adopters wanting
-//!    timeout / panic isolation should wrap the call in
-//!    `tokio::time::timeout` or `tokio::task::spawn` — those framework-side
+//!    timeout / panic isolation should use the runtime's `timeout` or
+//!    `spawn` — those framework-side
 //!    semantics are deferred (see README).
 //! 4. The `metrics` skill exposes the counter so callers can observe that
 //!    the hook actually fired.
@@ -30,6 +30,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use turul_rt::net::Net;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -211,7 +212,7 @@ impl TerminalHook for RecordingHook {
         };
         // Adopter note: any panic / hang in here is the adopter's
         // problem to isolate. We deliberately do not wrap in
-        // `tokio::time::timeout` so the example stays minimal — see
+        // the runtime's `timeout` so the example stays minimal — see
         // README ("Hook safety").
         let mut last = self.counter.last_summary.lock().await;
         *last = Some(summary);
@@ -459,7 +460,7 @@ impl AgentExecutor for HookAgent {
     }
 }
 
-#[tokio::main]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
@@ -470,12 +471,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_BIND_PORT);
 
-    let server = A2aServer::builder()
+    let listener = Net::current()?.bind(([0, 0, 0, 0], port).into()).await?;
+    let mut server = A2aServer::builder()
         .executor(executor)
-        .bind(([0, 0, 0, 0], port))
         .build()?
-        .bind()
-        .await?;
+        .serve(listener)?;
 
     // The address actually bound: `A2A_PORT=0` lets the OS pick a free
     // port, and the smoke tests read it from this line.
@@ -497,8 +497,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "  ... -d '{{\"message\":{{\"messageId\":\"2\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"metrics\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -546,7 +545,7 @@ mod unit {
         assert!(card.output_schema.is_some());
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn hook_records_success_and_failure() {
         let counter = Arc::new(OutcomeCounter::new());
         let hook = RecordingHook {

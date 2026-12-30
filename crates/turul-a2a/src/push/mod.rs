@@ -22,6 +22,7 @@ pub mod delivery;
 pub mod dispatcher;
 pub mod secret;
 pub mod ssrf;
+mod transport;
 
 pub use claim::{
     A2aPushDeliveryStore, AbandonedReason, ClaimStatus, DeliveryClaim, DeliveryErrorClass,
@@ -30,3 +31,6 @@ pub use claim::{
 pub use dispatcher::PushDispatcher;
 pub use secret::{Secret, redact_in_str};
 pub use ssrf::{SsrfBlockReason, SsrfDecision, is_blocked_ip};
+pub use transport::PushTransport;
+#[cfg(test)]
+pub(crate) use transport::for_tests as test_transport;

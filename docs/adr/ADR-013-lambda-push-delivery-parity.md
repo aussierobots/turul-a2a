@@ -76,6 +76,12 @@
   contract change). §10.8, §10.9 and §10.11 gained tests; the crate
   README now states the `with_push_dispatch_enabled(true)` requirement
   §10.11 asks for.
+- **2026-12-30** — §6.3: the PostgreSQL `create_config` locks the task
+  row it stamps from. Without the lock a config registered during a
+  commit took the older sequence.
+- **2026-12-29** — the in-memory `create_config` reads the floor and
+  inserts under one `tasks` read guard, so it has no CAS retry; pinned
+  by `no_commit_lands_while_a_config_is_being_stamped`.
 - **2026-10-22** — §6.3: the two columns are part of the bootstrap
   `CREATE TABLE` statements, not `ALTER TABLE` migrations; pre-existing
   rows are no longer defaulted or backfilled, because stores from
@@ -114,7 +120,7 @@ execution environment MAY be frozen indefinitely. `tokio::spawn`ed
 tasks created inside an invocation are only guaranteed to run while
 the handler is still awaiting — once the handler returns, a spawn may
 complete, may be frozen for minutes, or may never run again.
-`A2aServer::run`'s sweep loops are never called under Lambda.
+The server's sweep loops are never started under Lambda.
 
 Today (commit `47d3694`):
 
@@ -294,6 +300,9 @@ causally ordered by the atomic store — as the registration floor:
        reading `latest_event_sequence` and inserting the config row.
        Conflicting concurrent `update_task_status_with_events` tx
        causes a serialization failure; outer code retries.
+       PostgreSQL reads the task row `FOR SHARE`: its event writers
+       run at READ COMMITTED, so an unlocked read would not conflict
+       with them.
      - **In-memory**: take `tasks` + `push_configs` write guards
        together; read `latest_event_sequence`, insert config; no
        races possible.
@@ -920,3 +929,4 @@ Rev 4 is the output of four review cycles across a four-agent team
   builder to reject the orphan-marker configuration. All three
   prior-rev defects are resolved; the core decision (stream
   pending-dispatch, scheduler backstop) is unchanged since rev 2.
+- 2026-12-29 — The server's sweep loops are started by `A2aServerBuilder::build()`, not `A2aServer::run`; the Lambda builder starts none (ADR-034).

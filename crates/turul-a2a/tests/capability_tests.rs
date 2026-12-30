@@ -20,11 +20,10 @@
 mod common;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -120,17 +119,17 @@ impl AgentExecutor for CapabilityAgent {
     }
 }
 
-fn router(agent: CapabilityAgent) -> axum::Router {
+fn router(agent: CapabilityAgent) -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(agent)
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("server builds")
-        .into_router()
+        .handler()
 }
 
 async fn call(
-    router: &axum::Router,
+    router: &turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<Value>,
@@ -144,14 +143,14 @@ async fn call(
         .unwrap();
     let resp = router.clone().oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
 
-async fn jsonrpc(router: &axum::Router, method: &str, params: Value) -> Value {
+async fn jsonrpc(router: &turul_a2a::A2aHandler, method: &str, params: Value) -> Value {
     let (_, body) = call(
         router,
         Method::POST,
@@ -177,13 +176,13 @@ fn send_body(push_url: Option<&str>) -> Value {
 }
 
 /// Create a task through a plain blocking send and return its id.
-async fn existing_task(router: &axum::Router) -> String {
+async fn existing_task(router: &turul_a2a::A2aHandler) -> String {
     let (status, body) = call(router, Method::POST, "/message:send", Some(send_body(None))).await;
     assert_eq!(status, 200, "plain send succeeds: {body}");
     body["task"]["id"].as_str().unwrap().to_string()
 }
 
-async fn task_count(router: &axum::Router) -> usize {
+async fn task_count(router: &turul_a2a::A2aHandler) -> usize {
     let (status, body) = call(router, Method::GET, "/tasks", None).await;
     assert_eq!(status, 200, "{body}");
     body["tasks"].as_array().map_or(0, Vec::len)
@@ -234,7 +233,7 @@ fn extended_off(unsupported: Unsupported) -> CapabilityAgent {
 // Push notifications
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_push_config_crud_requires_push_capability() {
     for unsupported in BOTH {
         let router = router(push_off(unsupported));
@@ -264,7 +263,7 @@ async fn http_push_config_crud_requires_push_capability() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_push_config_crud_requires_push_capability() {
     for unsupported in BOTH {
         let router = router(push_off(unsupported));
@@ -300,7 +299,7 @@ async fn jsonrpc_push_config_crud_requires_push_capability() {
 
 /// An inline push config on an agent without push capability is refused
 /// before the task is created, on blocking and streaming sends alike.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn inline_push_config_requires_push_capability_and_persists_nothing() {
     for unsupported in BOTH {
         let router = router(push_off(unsupported));
@@ -333,7 +332,7 @@ async fn inline_push_config_requires_push_capability_and_persists_nothing() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_capability_declared_accepts_push_config_crud() {
     let router = router(CapabilityAgent::all_declared());
     let task_id = existing_task(&router).await;
@@ -351,7 +350,7 @@ async fn push_capability_declared_accepts_push_config_crud() {
 // Streaming
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_streaming_requires_streaming_capability() {
     for unsupported in BOTH {
         let router = router(streaming_off(unsupported));
@@ -380,7 +379,7 @@ async fn http_streaming_requires_streaming_capability() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_streaming_requires_streaming_capability() {
     for unsupported in BOTH {
         let router = router(streaming_off(unsupported));
@@ -405,7 +404,7 @@ async fn jsonrpc_streaming_requires_streaming_capability() {
 // Extended agent card
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_card_requires_extended_card_capability() {
     for unsupported in BOTH {
         // The executor serves an extended card, but the public card does
@@ -429,7 +428,7 @@ async fn extended_card_requires_extended_card_capability() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_card_declared_but_not_configured() {
     let router = router(CapabilityAgent {
         serves_extended_card: false,
@@ -452,7 +451,7 @@ async fn extended_card_declared_but_not_configured() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_card_declared_and_configured_is_served() {
     let router = router(CapabilityAgent::all_declared());
     let (status, body) = call(&router, Method::GET, "/extendedAgentCard", None).await;
@@ -480,10 +479,10 @@ mod grpc {
         let router = A2aServer::builder()
             .executor(agent)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
-            .into_tonic_router();
+            .grpc_router()
+            .expect("grpc router");
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -534,7 +533,7 @@ mod grpc {
             .len()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_push_config_crud_requires_push_capability() {
         for unsupported in BOTH {
             let mut client = client(push_off(unsupported)).await;
@@ -582,7 +581,7 @@ mod grpc {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_inline_push_config_requires_push_capability_and_persists_nothing() {
         for unsupported in BOTH {
             let mut client = client(push_off(unsupported)).await;
@@ -603,7 +602,7 @@ mod grpc {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_streaming_requires_streaming_capability() {
         for unsupported in BOTH {
             let mut client = client(streaming_off(unsupported)).await;
@@ -627,7 +626,7 @@ mod grpc {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_extended_card_requires_extended_card_capability() {
         for unsupported in BOTH {
             let mut client = client(extended_off(unsupported)).await;

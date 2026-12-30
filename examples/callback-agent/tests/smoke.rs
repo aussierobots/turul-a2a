@@ -12,60 +12,73 @@
 //!    `task`, holding the terminal Task — sent as
 //!    `application/a2a+json` (A2A v1.0.1 §4.3.3).
 //!
-//! Both spawned servers (the A2A agent and the receiver) keep their
-//! JoinHandles and abort at test end — no leaked listening sockets.
+//! Both spawned servers (the A2A agent and the receiver) are stopped
+//! at test end — no leaked listening sockets.
 
-use std::net::TcpListener;
 use std::time::Duration;
+use turul_a2a::push::PushTransport;
 
 use callback_agent::{CallbackExecutor, ReceivedWebhook, TOKEN_HEADER, spawn_webhook_receiver};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use turul_a2a::A2aServer;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_client::{A2aClient, MessageBuilder};
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
+
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
+}
+
+/// The receiver speaks plain HTTP, so no certificate is trusted.
+fn push_transport() -> PushTransport {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    PushTransport::new(Net::current().expect("a runtime"), Arc::new(tls)).expect("transport")
+}
 
 const TEST_TOKEN: &str = "smoke-secret-correct";
 const WRONG_TOKEN: &str = "smoke-secret-wrong";
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
-}
-
-async fn tokio_listener(std_listener: TcpListener) -> tokio::net::TcpListener {
-    tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener")
-}
-
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn terminal_fires_webhook_and_token_is_validated() {
     // Receiver listens on a random port; we feed the correct token
     // to it, so only correctly-signed deliveries pass the header
     // check.
-    let (receiver_std, receiver_port) = reserve_port();
+    let receiver_listener = Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind receiver");
     let (tx, mut rx) = mpsc::unbounded_channel::<ReceivedWebhook>();
-    let receiver_handle =
-        spawn_webhook_receiver(tokio_listener(receiver_std).await, tx, TEST_TOKEN);
+    let receiver = spawn_webhook_receiver(receiver_listener, tx, TEST_TOKEN).expect("receiver");
+    let receiver_port = receiver.local_addr().port();
 
     // Agent server with push delivery wired, on another random port.
-    let (agent_std, agent_port) = reserve_port();
-    let agent_listener = tokio_listener(agent_std).await;
     let storage = InMemoryA2aStorage::new().with_push_dispatch_enabled(true);
     let server = A2aServer::builder()
         .executor(CallbackExecutor { delay_ms: 500 })
         .storage(storage.clone())
-        .push_delivery_store(storage)
+        .push_delivery_store(storage, push_transport())
         .allow_insecure_push_urls(true)
-        .bind(([127, 0, 0, 1], agent_port))
         .build()
         .expect("build agent server");
-    let router = server.into_router();
-    let agent_handle = tokio::spawn(async move {
-        let _ = axum::serve(agent_listener, router).await;
-    });
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let agent_handle = server.serve(listener).expect("serve");
+    let agent_port = agent_handle.local_addr().port();
 
-    let client = A2aClient::new(format!("http://127.0.0.1:{agent_port}"));
+    let client = A2aClient::new(format!("http://127.0.0.1:{agent_port}"), http());
 
     // Step 1: non-blocking send so we get the task_id back before
     // the executor finishes its delay. The client library doesn't
@@ -181,8 +194,6 @@ async fn terminal_fires_webhook_and_token_is_validated() {
         "rejection should be tagged so tests can distinguish it from real deliveries"
     );
 
-    agent_handle.abort();
-    receiver_handle.abort();
-    let _ = agent_handle.await;
-    let _ = receiver_handle.await;
+    drop(agent_handle);
+    drop(receiver);
 }

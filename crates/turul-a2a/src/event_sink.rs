@@ -434,7 +434,7 @@ impl EventSinkInner {
                 if is_terminal || is_interrupted {
                     self.handle.fire_yielded(task);
                 }
-                self.event_broker.notify(&self.task_id).await;
+                self.event_broker.notify(&self.task_id);
                 Ok(seq)
             }
             Err(A2aStorageError::TerminalStateAlreadySet { current_state, .. }) => {
@@ -501,7 +501,7 @@ impl EventSinkInner {
             Ok(seqs) => {
                 let seq = seqs.first().copied().unwrap_or(0);
                 self.handle.record_progress();
-                self.event_broker.notify(&self.task_id).await;
+                self.event_broker.notify(&self.task_id);
                 Ok(seq)
             }
             Err(A2aStorageError::TerminalStateAlreadySet { current_state, .. }) => {
@@ -535,13 +535,13 @@ fn text_message_from_agent(reason: String) -> Message {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn detached_sink_is_closed_by_default() {
         let sink = EventSink::detached();
         assert!(sink.is_closed(), "detached sink reports closed");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn detached_sink_status_emit_returns_internal_error() {
         let sink = EventSink::detached();
         let err = sink
@@ -551,7 +551,7 @@ mod tests {
         assert!(matches!(err, A2aError::Internal(_)), "got {err:?}");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn detached_sink_terminal_emit_returns_internal_error() {
         let sink = EventSink::detached();
         assert!(matches!(
@@ -572,7 +572,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn set_status_rejects_terminal_states() {
         // Use detached sink: the terminal-rejection path runs BEFORE the
         // inner() access, so detachment doesn't mask the validation.
@@ -619,6 +619,12 @@ mod tests {
     // =========================================================
 
     use crate::server::in_flight::InFlightHandle;
+
+    fn test_service() -> crate::server::Service {
+        let (scope, service) = crate::server::Service::on(turul_rt_core::RuntimeHandle::current());
+        std::mem::forget(scope);
+        service
+    }
     use crate::storage::InMemoryA2aStorage;
     use turul_a2a_types::{Artifact, Part, Task};
 
@@ -653,15 +659,12 @@ mod tests {
             .await
             .expect("advance to WORKING");
 
-        // Build an InFlightHandle with a fresh yielded oneshot. The
-        // spawned JoinHandle here is a detached noop — the sink never
-        // touches `spawned`, so a synthetic one is fine.
+        // Build an InFlightHandle with a fresh yielded oneshot.
         let (yielded_tx, yielded_rx) = tokio::sync::oneshot::channel::<Task>();
-        let noop_join = tokio::spawn(async {});
         let handle = Arc::new(InFlightHandle::new(
-            tokio_util::sync::CancellationToken::new(),
+            turul_rt_core::CancellationToken::new(),
             yielded_tx,
-            noop_join,
+            test_service(),
         ));
 
         let task_storage: Arc<dyn crate::storage::A2aTaskStorage> = storage.clone();
@@ -681,12 +684,12 @@ mod tests {
         (sink, storage, handle, yielded_rx, broker)
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_complete_closes_sink_fires_yielded_and_notifies_broker() {
         let (sink, storage, handle, yielded_rx, broker) = harness().await;
 
         // Attach a broker subscriber before emitting.
-        let mut wake_rx = broker.subscribe("task-sink-1").await;
+        let mut wake_rx = broker.subscribe("task-sink-1");
 
         assert!(!sink.is_closed(), "pre-emit sink is open");
         assert!(!handle.yielded_fired(), "yielded not fired yet");
@@ -717,10 +720,9 @@ mod tests {
         );
 
         // Broker wake-up arrived after the commit.
-        tokio::time::timeout(std::time::Duration::from_millis(200), wake_rx.recv())
+        tokio::time::timeout(std::time::Duration::from_millis(200), wake_rx.changed())
             .await
-            .expect("broker notify should arrive after commit")
-            .expect("broker channel not closed");
+            .expect("broker notify should arrive after commit");
 
         // Storage confirms the persisted state.
         let persisted = storage
@@ -734,7 +736,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_emit_after_terminal_is_rejected_in_memory() {
         let (sink, _storage, _handle, _yielded_rx, _broker) = harness().await;
         sink.complete(None).await.expect("first terminal succeeds");
@@ -760,7 +762,7 @@ mod tests {
         assert!(matches!(err, A2aError::InvalidRequest { .. }));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_terminal_cas_loss_closes_sink_without_firing_yielded() {
         let (sink, storage, handle, mut yielded_rx, _broker) = harness().await;
 
@@ -811,7 +813,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_emit_artifact_append_merges_by_id() {
         let (sink, storage, _handle, _yielded_rx, _broker) = harness().await;
 
@@ -848,7 +850,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_concurrent_artifact_emits_do_not_lose_updates() {
         // Two cloned sink handles each emit a distinct artifact
         // concurrently. Without the per-sink commit lock, the second
@@ -900,7 +902,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn live_sink_emit_artifact_after_terminal_is_rejected_by_storage() {
         // Prove the storage-layer terminal-preservation CAS kicks in even
         // if the in-memory closed flag somehow missed the terminal (e.g.,
@@ -923,11 +925,10 @@ mod tests {
         // Construct a brand-new sink — its in-memory closed flag starts
         // false, so the check lands at the storage layer.
         let (yielded_tx2, _yielded_rx2) = tokio::sync::oneshot::channel::<Task>();
-        let noop_join2 = tokio::spawn(async {});
         let handle2 = Arc::new(InFlightHandle::new(
-            tokio_util::sync::CancellationToken::new(),
+            turul_rt_core::CancellationToken::new(),
             yielded_tx2,
-            noop_join2,
+            test_service(),
         ));
         let task_storage2: Arc<dyn crate::storage::A2aTaskStorage> = storage.clone();
         let atomic_store2: Arc<dyn A2aAtomicStore> = storage.clone();

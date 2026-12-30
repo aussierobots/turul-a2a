@@ -1,8 +1,9 @@
 //! AgentExecutor trait — the user-facing contract for agent behavior.
 
 use async_trait::async_trait;
-use tokio_util::sync::CancellationToken;
 use turul_a2a_types::{Message, Task};
+use turul_rt_core::CancellationToken;
+use turul_rt_core::TaskClass;
 
 use crate::error::A2aError;
 use crate::event_sink::EventSink;
@@ -12,7 +13,7 @@ use crate::event_sink::EventSink;
 /// Provides auth identity, tenant/task metadata, cooperative cancellation,
 /// and an [`EventSink`] for durable event emission.
 /// `#[non_exhaustive]` allows adding fields in future versions.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ExecutionContext {
     /// The caller identity from middleware; `"anonymous"` when no
@@ -59,6 +60,23 @@ pub struct ExecutionContext {
     /// activated. An executor whose behaviour depends on an extension
     /// applies it only when the URI is listed here.
     pub activated_extensions: Vec<String>,
+}
+
+impl std::fmt::Debug for ExecutionContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutionContext")
+            .field("owner", &self.owner)
+            .field("tenant", &self.tenant)
+            .field("task_id", &self.task_id)
+            .field("context_id", &self.context_id)
+            .field("claims", &self.claims)
+            .field("cancelled", &self.cancellation.is_cancelled())
+            .field("events", &self.events)
+            .field("accepted_output_modes", &self.accepted_output_modes)
+            .field("request_metadata", &self.request_metadata)
+            .field("activated_extensions", &self.activated_extensions)
+            .finish()
+    }
 }
 
 impl ExecutionContext {
@@ -160,6 +178,17 @@ pub trait AgentExecutor: Send + Sync {
         message: &Message,
         ctx: &ExecutionContext,
     ) -> Result<(), A2aError>;
+
+    /// The class of the task that runs [`Self::execute`] for this message, when it differs
+    /// from the server's [`executor_class`](crate::server::A2aServerBuilder::executor_class).
+    ///
+    /// Answer [`TaskClass::Cpu`] for work that computes for long between awaits, so that it
+    /// stays off the workers that serve requests. Only [`TaskClass::User`] and
+    /// [`TaskClass::Cpu`] are honoured. A class separates work only on a runtime that has
+    /// workers for it.
+    fn task_class(&self, _message: &Message) -> Option<TaskClass> {
+        None
+    }
 
     /// Check a message before it is accepted.
     ///

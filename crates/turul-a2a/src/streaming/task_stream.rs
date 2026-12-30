@@ -18,12 +18,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::ReceiverStream;
 use turul_a2a_types::{Task, TaskState};
 
-use super::StreamEvent;
+use super::{StreamEvent, TaskEvents};
 use crate::error::A2aError;
+use crate::server::Service;
 use crate::storage::A2aEventStore;
 
 /// Cross-instance backstop poll. A same-instance broker wake-up makes
@@ -42,7 +41,7 @@ pub(crate) enum StreamItem {
 }
 
 pub(crate) struct TaskEventStream {
-    pub(crate) items: ReceiverStream<Result<StreamItem, A2aError>>,
+    pub(crate) items: futures::stream::BoxStream<'static, Result<StreamItem, A2aError>>,
 }
 
 fn closes_stream(state: TaskState) -> bool {
@@ -55,16 +54,19 @@ fn closes_stream(state: TaskState) -> bool {
 /// away. The broker receiver is only a wake-up signal; the store is the
 /// source of every event.
 pub(crate) fn task_event_stream(
+    service: &Service,
     event_store: Arc<dyn A2aEventStore>,
     tenant: String,
     task_id: String,
     snapshot: Task,
     sequence: u64,
-    mut wake_rx: broadcast::Receiver<()>,
+    mut events_changed: TaskEvents,
 ) -> TaskEventStream {
-    let (tx, rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(CHANNEL_DEPTH);
 
-    tokio::spawn(async move {
+    let timer = service.clone();
+    let closing = service.closing().clone();
+    service.spawn(async move {
         let closes = snapshot
             .status()
             .and_then(|s| s.state().ok())
@@ -78,6 +80,11 @@ pub(crate) fn task_event_stream(
             return;
         }
         let mut last_seq = sequence;
+        // Made once, so that a turn woken by an event arms no timer and
+        // registers no further waiter.
+        let mut poll_due = std::pin::pin!(timer.sleep(STORE_POLL_INTERVAL));
+        let mut shutting_down = std::pin::pin!(closing.cancelled());
+        let mut subscriber_gone = std::pin::pin!(tx.closed());
 
         loop {
             let events = match event_store
@@ -100,29 +107,30 @@ pub(crate) fn task_event_stream(
             }
 
             tokio::select! {
-                result = wake_rx.recv() => {
-                    if let Err(broadcast::error::RecvError::Closed) = result {
-                        return;
-                    }
-                }
-                _ = tokio::time::sleep(STORE_POLL_INTERVAL) => {}
+                () = events_changed.changed() => {}
+                // For events committed by another instance, which wake nothing here.
+                _ = &mut poll_due => poll_due.set(timer.sleep(STORE_POLL_INTERVAL)),
+                // The client subscribes again elsewhere and gets a fresh snapshot.
+                _ = &mut shutting_down => return,
+                // The subscriber went away. The task and its other subscribers go on.
+                () = &mut subscriber_gone => return,
             }
         }
     });
 
     TaskEventStream {
-        items: ReceiverStream::new(rx),
+        items: Box::pin(futures::stream::poll_fn(move |cx| rx.poll_recv(cx))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use tokio_stream::StreamExt;
+    use futures::StreamExt;
     use turul_a2a_types::TaskStatus;
 
     use super::*;
     use crate::storage::InMemoryA2aStorage;
-    use crate::streaming::StatusUpdatePayload;
+    use crate::streaming::{StatusUpdatePayload, TaskEventBroker};
 
     /// States after which no further event can follow on the stream:
     /// the terminal states, and INPUT_REQUIRED, which ends the turn.
@@ -164,15 +172,17 @@ mod tests {
     }
 
     /// Open a stream over `store` with a snapshot in `state`. The
-    /// returned sender keeps the wake-up channel alive, as a running
+    /// returned broker keeps the wake-up channel alive, as a running
     /// server does.
-    fn open(
-        store: &InMemoryA2aStorage,
-        state: TaskState,
-    ) -> (TaskEventStream, broadcast::Sender<()>) {
-        let (wake_tx, wake_rx) = broadcast::channel(4);
+    fn open(store: &InMemoryA2aStorage, state: TaskState) -> (TaskEventStream, TaskEventBroker) {
+        let broker = TaskEventBroker::new();
+        let wake_rx = broker.subscribe("t");
         let snapshot = Task::new("t", TaskStatus::new(state)).with_context_id("c");
+        // The scope stays open for the life of the test.
+        let (scope, service) = Service::on(turul_rt_core::RuntimeHandle::current());
+        std::mem::forget(scope);
         let stream = task_event_stream(
+            &service,
             Arc::new(store.clone()),
             String::new(),
             "t".into(),
@@ -180,7 +190,7 @@ mod tests {
             0,
             wake_rx,
         );
-        (stream, wake_tx)
+        (stream, broker)
     }
 
     /// The state the next item carries, or `None` once the stream ended.
@@ -204,7 +214,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn a_snapshot_in_a_closing_state_ends_the_stream_after_it() {
         for state in CLOSING {
             let store = InMemoryA2aStorage::new();
@@ -217,7 +227,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn a_snapshot_in_an_open_state_keeps_the_stream_open() {
         for state in OPEN {
             let store = InMemoryA2aStorage::new();
@@ -227,7 +237,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn open_state_events_pass_and_a_closing_event_ends_the_stream() {
         for closing in CLOSING {
             let store = InMemoryA2aStorage::new();
@@ -260,7 +270,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn an_auth_required_event_keeps_the_stream_open() {
         let store = InMemoryA2aStorage::new();
         store
@@ -271,5 +281,35 @@ mod tests {
         assert_eq!(next_state(&mut stream).await, Some(TaskState::Working));
         assert_eq!(next_state(&mut stream).await, Some(TaskState::AuthRequired));
         assert_still_open(&mut stream, "after AUTH_REQUIRED").await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_subscriber_that_goes_away_releases_the_store() {
+        let store: Arc<dyn A2aEventStore> = Arc::new(InMemoryA2aStorage::new());
+        let broker = TaskEventBroker::new();
+        let (_scope, service) = Service::on(turul_rt_core::RuntimeHandle::current());
+        let snapshot = Task::new("t", TaskStatus::new(TaskState::Working)).with_context_id("c");
+        let mut stream = task_event_stream(
+            &service,
+            Arc::clone(&store),
+            String::new(),
+            "t".into(),
+            snapshot,
+            0,
+            broker.subscribe("t"),
+        );
+        assert_eq!(next_state(&mut stream).await, Some(TaskState::Working));
+
+        drop(stream);
+
+        // Well inside the poll interval: it is the closed stream that ends the producer.
+        tokio::time::timeout(STORE_POLL_INTERVAL / 2, async {
+            while Arc::strong_count(&store) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the producer let go of the store");
+        assert!(!broker.has_channel("t"));
     }
 }

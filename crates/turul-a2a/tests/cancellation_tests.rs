@@ -23,17 +23,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
 use http_body_util::BodyExt;
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
-use tower::ServiceExt;
+use turul_http::Body;
+use turul_rt_core::CancellationToken;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
 use turul_a2a::middleware::MiddlewareStack;
-use turul_a2a::router::{AppState, build_router, core_cancel_task, core_send_message};
+use turul_a2a::router::{AppState, core_cancel_task, core_send_message};
 use turul_a2a::server::RuntimeConfig;
 use turul_a2a::server::in_flight::{InFlightHandle, InFlightRegistry, SupervisorSentinel};
 use turul_a2a::storage::{
@@ -275,6 +275,7 @@ fn state_on(storage: InMemoryA2aStorage, executor: Arc<dyn AgentExecutor>) -> Ap
         cancellation_supervisor: Arc::new(storage),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -348,9 +349,13 @@ async fn advance_to_working(
 fn install_in_flight(state: &AppState, tenant: &str, task_id: &str) -> CancellationToken {
     let token = CancellationToken::new();
     let exposed = token.clone();
-    let spawned = tokio::spawn(async move { token.cancelled().await });
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
-    let handle = Arc::new(InFlightHandle::new(exposed.clone(), yielded_tx, spawned));
+    let handle = Arc::new(InFlightHandle::new(
+        exposed.clone(),
+        yielded_tx,
+        common::service(),
+    ));
+    handle.spawn(async move { token.cancelled().await });
     state
         .in_flight
         .try_insert((tenant.to_string(), task_id.to_string()), handle)
@@ -370,10 +375,9 @@ async fn start_non_blocking(state: &AppState, owner: &str) -> String {
         "configuration": {"returnImmediately": true},
     })
     .to_string();
-    let axum::Json(v) =
-        core_send_message(state.clone(), "", owner, None, &Default::default(), body)
-            .await
-            .expect("non-blocking send");
+    let v = core_send_message(state.clone(), "", owner, None, &Default::default(), body)
+        .await
+        .expect("non-blocking send");
     v["task"]["id"].as_str().expect("task id").to_string()
 }
 
@@ -576,9 +580,12 @@ async fn cancel_over(
                 .header("a2a-version", "1.0")
                 .body(Body::from(body))
                 .unwrap();
-            let resp = build_router(state.clone()).oneshot(req).await.unwrap();
+            let resp = turul_a2a::A2aHandler::new(state.clone())
+                .oneshot(req)
+                .await
+                .unwrap();
             let status = resp.status().as_u16();
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
             let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             if status == 200 {
                 return Ok(v);
@@ -608,8 +615,11 @@ async fn cancel_over(
                 .header("a2a-version", "1.0")
                 .body(Body::from(rpc.to_string()))
                 .unwrap();
-            let resp = build_router(state.clone()).oneshot(req).await.unwrap();
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let resp = turul_a2a::A2aHandler::new(state.clone())
+                .oneshot(req)
+                .await
+                .unwrap();
+            let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
             let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             if let Some(result) = v.get("result") {
                 return Ok(result.clone());
@@ -662,7 +672,7 @@ async fn cancel_over(
 // acknowledges; the handler returns that terminal before its grace ends.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn same_instance_cooperative_executor_acknowledges_before_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, _started) = AckCancel::new();
@@ -670,7 +680,7 @@ async fn same_instance_cooperative_executor_acknowledges_before_grace() {
     let task_id = start_non_blocking(&state, "owner-a").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-a", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-a", &task_id)
         .await
         .expect("cancel OK");
 
@@ -700,7 +710,7 @@ async fn same_instance_cooperative_executor_acknowledges_before_grace() {
 // A's executor commits CANCELED, and B's grace wait returns that terminal.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
     let storage = InMemoryA2aStorage::new();
     let (executor, _started) = AckCancel::new();
@@ -718,6 +728,7 @@ async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             Duration::from_millis(50),
             state_a.runtime_config.cancel_handler_grace,
             shutdown.clone(),
@@ -725,7 +736,7 @@ async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
     );
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
+    let task = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
         .await
         .expect("cancel on B");
     shutdown.cancel();
@@ -750,14 +761,14 @@ async fn cross_instance_cancel_handler_on_b_observes_terminal_committed_on_a() {
 // framework commits CANCELED with no agent-authored message.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_on_orphaned_task_resolves_via_grace_fallback() {
     let (state, storage) = make_state();
     seed_task(&storage, "default", "owner-o", "t-orphan").await;
     advance_to_working(&storage, "default", "owner-o", "t-orphan").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "default", "owner-o", "t-orphan")
+    let task = core_cancel_task(state.clone(), "default", "owner-o", "t-orphan")
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -779,7 +790,7 @@ async fn cancel_on_orphaned_task_resolves_via_grace_fallback() {
 // the executor at the grace deadline, so it never reaches complete().
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_vs_complete_cancel_wins_and_executor_is_aborted_at_grace() {
     let storage = InMemoryA2aStorage::new();
     let (gate_tx, gate_rx) = oneshot::channel();
@@ -793,7 +804,7 @@ async fn cancel_vs_complete_cancel_wins_and_executor_is_aborted_at_grace() {
     let state = state_on(storage.clone(), Arc::new(executor));
     let task_id = start_non_blocking(&state, "owner-r").await;
 
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-r", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-r", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -824,7 +835,7 @@ async fn cancel_vs_complete_cancel_wins_and_executor_is_aborted_at_grace() {
 // alive when it finally tries to complete and is refused by its closed sink.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_wins_cross_instance_late_write_is_refused() {
     let storage = InMemoryA2aStorage::new();
     let (gate_tx, gate_rx) = oneshot::channel();
@@ -843,13 +854,14 @@ async fn cancel_wins_cross_instance_late_write_is_refused() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             Duration::from_millis(50),
             Duration::from_secs(60),
             shutdown.clone(),
         ),
     );
 
-    let axum::Json(task) = core_cancel_task(state_b.clone(), "", "owner-r", &task_id)
+    let task = core_cancel_task(state_b.clone(), "", "owner-r", &task_id)
         .await
         .expect("cancel on B");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -878,7 +890,7 @@ async fn cancel_wins_cross_instance_late_write_is_refused() {
 // grace and the executor future is dropped.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn executor_ignoring_token_is_aborted_and_framework_cancels_at_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -886,7 +898,7 @@ async fn executor_ignoring_token_is_aborted_and_framework_cancels_at_grace() {
     let task_id = start_non_blocking(&state, "owner-i").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-i", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-i", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -912,7 +924,7 @@ async fn executor_ignoring_token_is_aborted_and_framework_cancels_at_grace() {
 // aborted at grace.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn executor_that_resumed_after_interrupt_is_aborted_on_cancel() {
     let storage = InMemoryA2aStorage::new();
     let (tx, rx) = oneshot::channel();
@@ -935,7 +947,7 @@ async fn executor_that_resumed_after_interrupt_is_aborted_on_cancel() {
         }
     }
 
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-r", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-r", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -949,7 +961,7 @@ async fn executor_that_resumed_after_interrupt_is_aborted_on_cancel() {
 // dropped mid-grace; the CANCELED commit must not be lost with it.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn dropped_cancel_request_still_commits_canceled() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -980,7 +992,7 @@ async fn dropped_cancel_request_still_commits_canceled() {
 // cleanup is not aborted.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn acknowledging_executor_cleanup_is_not_aborted_after_grace() {
     let storage = InMemoryA2aStorage::new();
     let cleaned_up = Arc::new(AtomicBool::new(false));
@@ -994,7 +1006,7 @@ async fn acknowledging_executor_cleanup_is_not_aborted_after_grace() {
     let task_id = start_non_blocking(&state, "owner-k").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-k", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-k", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1014,7 +1026,7 @@ async fn acknowledging_executor_cleanup_is_not_aborted_after_grace() {
 // executor once A's grace elapses.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cross_instance_cancel_aborts_executor_ignoring_token() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1029,6 +1041,7 @@ async fn cross_instance_cancel_aborts_executor_ignoring_token() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             poll_interval,
             grace,
             shutdown.clone(),
@@ -1036,7 +1049,7 @@ async fn cross_instance_cancel_aborts_executor_ignoring_token() {
     );
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
+    let task = core_cancel_task(state_b.clone(), "", "owner-x", &task_id)
         .await
         .expect("cancel on B");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1063,14 +1076,14 @@ async fn cross_instance_cancel_aborts_executor_ignoring_token() {
 // CANCELED.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cancel_vs_complete_complete_wins_during_grace() {
     let storage = InMemoryA2aStorage::new();
     let state = state_on(storage.clone(), Arc::new(CompletesOnCancel));
     let task_id = start_non_blocking(&state, "owner-c").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-c", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-c", &task_id)
         .await
         .expect("a cancel resolved by another terminal is still a successful response");
     assert_eq!(state_of(&task), "TASK_STATE_COMPLETED");
@@ -1090,7 +1103,7 @@ async fn cancel_vs_complete_complete_wins_during_grace() {
 // its grace poll.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_in_flight_and_cancel_both_return_canceled() {
     let storage = InMemoryA2aStorage::new();
     let (executor, started) = AckCancel::new();
@@ -1115,13 +1128,13 @@ async fn blocking_send_in_flight_and_cancel_both_return_canceled() {
 
     let task_id = started.await.expect("executor started");
     let cancel_start = tokio::time::Instant::now();
-    let axum::Json(cancelled) = core_cancel_task(state.clone(), "", "owner-b", &task_id)
+    let cancelled = core_cancel_task(state.clone(), "", "owner-b", &task_id)
         .await
         .expect("cancel OK");
     let cancel_elapsed = cancel_start.elapsed();
 
     let (send_result, send_elapsed) = send.await.expect("send task");
-    let axum::Json(sent) = send_result.expect("blocking send OK");
+    let sent = send_result.expect("blocking send OK");
 
     assert_eq!(state_of(&cancelled), "TASK_STATE_CANCELED");
     assert_eq!(status_text(&cancelled).as_deref(), Some(ACK_REASON));
@@ -1139,7 +1152,7 @@ async fn blocking_send_in_flight_and_cancel_both_return_canceled() {
 // Cancel-vs-cancel idempotency.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_vs_cancel_idempotency() {
     let (state, storage) = make_state();
     seed_task(&storage, "default", "owner-i", "t-idem").await;
@@ -1154,8 +1167,8 @@ async fn cancel_vs_cancel_idempotency() {
         core_cancel_task(s2, "default", "owner-i", "t-idem"),
     );
 
-    let axum::Json(r1) = r1.expect("first cancel must succeed");
-    let axum::Json(r2) = r2.expect("second cancel must succeed (idempotent)");
+    let r1 = r1.expect("first cancel must succeed");
+    let r2 = r2.expect("second cancel must succeed (idempotent)");
     for r in [&r1, &r2] {
         assert_eq!(state_of(r), "TASK_STATE_CANCELED", "both return CANCELED");
     }
@@ -1174,7 +1187,7 @@ async fn cancel_vs_cancel_idempotency() {
 // handler never attempts the marker write.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_on_every_terminal_state_is_not_cancelable_and_writes_no_marker() {
     let (state, storage, marker_writes) = spied_state();
     for terminal in [
@@ -1200,7 +1213,7 @@ async fn cancel_on_every_terminal_state_is_not_cancelable_and_writes_no_marker()
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_terminal_task_is_not_cancelable_on_every_transport() {
     let (state, storage) = make_state();
     for transport in transports() {
@@ -1227,7 +1240,7 @@ async fn cancel_terminal_task_is_not_cancelable_on_every_transport() {
 
 /// A2A v1.0.1 §3.1.5 lists "already canceled" as not cancelable: the
 /// first cancel succeeds, the second is rejected — on every transport.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn second_cancel_after_canceled_is_not_cancelable_on_every_transport() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1251,7 +1264,7 @@ async fn second_cancel_after_canceled_is_not_cancelable_on_every_transport() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_unknown_task_is_not_found_on_every_transport() {
     let (state, _storage) = make_state();
     for transport in transports() {
@@ -1262,7 +1275,7 @@ async fn cancel_unknown_task_is_not_found_on_every_transport() {
 
 /// Interrupted states are not terminal: INPUT_REQUIRED and AUTH_REQUIRED
 /// tasks are cancelable.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_on_interrupted_states_succeeds() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1272,7 +1285,7 @@ async fn cancel_on_interrupted_states_succeeds() {
         advance_to_working(&storage, "default", "owner-n", &task_id).await;
         transition(&storage, "default", "owner-n", &task_id, interrupted).await;
 
-        let axum::Json(task) = core_cancel_task(state.clone(), "default", "owner-n", &task_id)
+        let task = core_cancel_task(state.clone(), "default", "owner-n", &task_id)
             .await
             .unwrap_or_else(|e| panic!("{interrupted:?}: cancel failed: {e:?}"));
         assert_eq!(state_of(&task), "TASK_STATE_CANCELED", "{interrupted:?}");
@@ -1283,7 +1296,7 @@ async fn cancel_on_interrupted_states_succeeds() {
 /// (a2a.proto: "a flexible key-value map for passing additional context
 /// or parameters"). Every transport accepts it and cancels exactly as
 /// without it.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_metadata_is_accepted_on_every_transport() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1304,7 +1317,7 @@ async fn cancel_metadata_is_accepted_on_every_transport() {
 // Cancel by wrong owner: 404 TaskNotFound (anti-enumeration), no marker.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_by_wrong_owner_returns_404_and_sets_no_marker() {
     let (state, storage, marker_writes) = spied_state();
     seed_task(&storage, "default", "owner-real", "t-wo").await;
@@ -1328,7 +1341,7 @@ async fn cancel_by_wrong_owner_returns_404_and_sets_no_marker() {
 // Marker write is conditional on non-terminal.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn marker_write_conditional_on_non_terminal() {
     let (_state, storage) = make_state();
     seed_task(&storage, "default", "owner-c", "t-cond").await;
@@ -1449,7 +1462,7 @@ impl A2aCancellationSupervisor for CountingSupervisor {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn cross_instance_poll_issues_one_query_per_tenant_per_tick() {
     const TASKS_PER_TENANT: usize = 50;
     const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
@@ -1483,6 +1496,7 @@ async fn cross_instance_poll_issues_one_query_per_tenant_per_tick() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state.in_flight.clone(),
             supervisor.clone(),
+            common::service(),
             interval,
             Duration::from_secs(5),
             shutdown.clone(),
@@ -1525,7 +1539,7 @@ async fn cross_instance_poll_issues_one_query_per_tenant_per_tick() {
 // real task and a real in-flight handle.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1535,16 +1549,16 @@ async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
     seed_task(&storage, tenant, owner, "t-bystander").await;
 
     let (probe_tx, probe_rx) = oneshot::channel::<()>();
-    let executor = tokio::spawn(async move {
-        let _probe = probe_rx;
-        std::future::pending::<()>().await
-    });
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
     let handle = Arc::new(InFlightHandle::new(
         CancellationToken::new(),
         yielded_tx,
-        executor,
+        common::service(),
     ));
+    handle.spawn(async move {
+        let _probe = probe_rx;
+        std::future::pending::<()>().await
+    });
     let key = (tenant.to_string(), task_id.to_string());
     state
         .in_flight
@@ -1566,7 +1580,7 @@ async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
     );
     await_dropped(probe_tx).await;
 
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let get = |id: &str| {
         Request::get(format!("/tasks/{id}"))
             .header("a2a-version", "1.0")
@@ -1583,7 +1597,7 @@ async fn supervisor_panic_cleans_up_and_task_stays_cancelable() {
 
     let resp = router.clone().oneshot(get(task_id)).await.unwrap();
     assert_eq!(resp.status(), 200);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         state_of(&snapshot),
@@ -1628,7 +1642,7 @@ async fn next_sse_data(body: &mut Body, buf: &mut String) -> Option<serde_json::
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_subscriber_sees_terminal_canceled() {
     let (state, storage) = make_state();
     let state = with_fast_grace(state);
@@ -1640,7 +1654,7 @@ async fn streaming_subscriber_sees_terminal_canceled() {
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
-    let resp = build_router(state.clone())
+    let resp = turul_a2a::A2aHandler::new(state.clone())
         .oneshot(subscribe_req)
         .await
         .unwrap();
@@ -1661,7 +1675,7 @@ async fn streaming_subscriber_sees_terminal_canceled() {
         .map(|(seq, _)| *seq)
         .expect("WORKING event persisted");
 
-    let axum::Json(task) = core_cancel_task(state.clone(), tenant, owner, task_id)
+    let task = core_cancel_task(state.clone(), tenant, owner, task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1701,7 +1715,7 @@ async fn streaming_subscriber_sees_terminal_canceled() {
 // `cancel_handler_grace`.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn abort_grace_longer_than_handler_grace_outlives_the_cancel_response() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1711,7 +1725,7 @@ async fn abort_grace_longer_than_handler_grace_outlives_the_cancel_response() {
     let task_id = start_non_blocking(&state, "owner-g").await;
 
     let start = tokio::time::Instant::now();
-    let axum::Json(task) = core_cancel_task(state.clone(), "", "owner-g", &task_id)
+    let task = core_cancel_task(state.clone(), "", "owner-g", &task_id)
         .await
         .expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
@@ -1730,7 +1744,7 @@ async fn abort_grace_longer_than_handler_grace_outlives_the_cancel_response() {
     assert_eq!(terminal_events(&storage, "", &task_id).await.len(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commit() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
@@ -1758,7 +1772,7 @@ async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commi
         "the handler has not committed yet"
     );
 
-    let axum::Json(task) = cancel.await.unwrap().expect("cancel OK");
+    let task = cancel.await.unwrap().expect("cancel OK");
     assert_eq!(state_of(&task), "TASK_STATE_CANCELED");
     let terminals = terminal_events(&storage, "", &task_id).await;
     assert_eq!(
@@ -1770,23 +1784,28 @@ async fn abort_grace_shorter_than_handler_grace_aborts_before_the_canceled_commi
 
 // The cross-instance poller of a served server arms the abort at
 // `cancel_abort_grace`, not at the handler grace.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn served_poller_aborts_at_the_abort_grace() {
     let storage = InMemoryA2aStorage::new();
     let (executor, probe_tx) = IgnoresToken::new();
-    let bound = turul_a2a::server::A2aServer::builder()
+    let server = turul_a2a::server::A2aServer::builder()
         .executor(executor)
         .storage(storage.clone())
         .cross_instance_cancel_poll_interval(Duration::from_millis(50))
         .cancel_abort_grace(Duration::from_millis(300))
-        .bind(([127, 0, 0, 1], 0u16))
         .build()
-        .unwrap()
-        .bind()
-        .await
         .unwrap();
-    let base = format!("http://{}", bound.local_addr());
-    let serving = tokio::spawn(bound.run());
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind");
+    let server = server.serve(listener).expect("serve");
+    let base = format!("http://{}", server.local_addr());
+    let serving = tokio::spawn(async move {
+        let mut server = server;
+        server.failed().await
+    });
     common::wait_http_ready(&base).await;
 
     let sent: serde_json::Value = reqwest::Client::new()
@@ -1858,7 +1877,7 @@ impl AgentExecutor for IgnoresTokenReportsId {
 fn spawn_blocking_send(
     state: &AppState,
     owner: &'static str,
-) -> tokio::task::JoinHandle<Result<axum::Json<serde_json::Value>, A2aError>> {
+) -> tokio::task::JoinHandle<Result<serde_json::Value, A2aError>> {
     let state = state.clone();
     tokio::spawn(async move {
         let body = serde_json::json!({
@@ -1873,7 +1892,7 @@ fn spawn_blocking_send(
     })
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_returns_the_cancel_within_grace_plus_a_poll() {
     let storage = InMemoryA2aStorage::new();
     let (tx, started) = oneshot::channel();
@@ -1894,7 +1913,7 @@ async fn blocking_send_returns_the_cancel_within_grace_plus_a_poll() {
         async move { core_cancel_task(state, "", "owner-b", &task_id).await }
     });
 
-    let axum::Json(sent) = send.await.unwrap().expect("blocking send OK");
+    let sent = send.await.unwrap().expect("blocking send OK");
     let elapsed = cancel_start.elapsed();
     assert_eq!(state_of(&sent["task"]), "TASK_STATE_CANCELED");
     assert!(
@@ -1907,7 +1926,7 @@ async fn blocking_send_returns_the_cancel_within_grace_plus_a_poll() {
     assert_eq!(terminal_events(&storage, "", &task_id).await.len(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
 async fn blocking_send_on_one_instance_returns_a_cancel_made_on_another() {
     let storage = InMemoryA2aStorage::new();
     let (tx, started) = oneshot::channel();
@@ -1927,6 +1946,7 @@ async fn blocking_send_on_one_instance_returns_a_cancel_made_on_another() {
         turul_a2a::server::in_flight::run_cross_instance_cancel_poller(
             state_a.in_flight.clone(),
             state_a.cancellation_supervisor.clone(),
+            common::service(),
             poll_interval,
             state_a.runtime_config.cancel_abort_grace,
             shutdown.clone(),
@@ -1940,7 +1960,7 @@ async fn blocking_send_on_one_instance_returns_a_cancel_made_on_another() {
         .await
         .expect("cancel on B");
 
-    let axum::Json(sent) = send.await.unwrap().expect("blocking send OK");
+    let sent = send.await.unwrap().expect("blocking send OK");
     let elapsed = cancel_start.elapsed();
     assert_eq!(state_of(&sent["task"]), "TASK_STATE_CANCELED");
     assert!(

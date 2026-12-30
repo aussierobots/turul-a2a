@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.07s
+     Running tests/routes_tests.rs (/u02/builds/targets/a2a-client/debug/build/turul-a2a/94f85e4ea3c7821c/out/routes_tests-94f85e4ea3c7821c)
+
+running 1 test
+test the_route_table_is_unchanged ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

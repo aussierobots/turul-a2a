@@ -24,25 +24,21 @@ pub enum A2aClientError {
         reason: Option<String>,
     },
 
-    /// Request/transport error.
+    /// The request could not be sent, or its response not be read: no connection, the timeout, a body over the limit.
     #[error("Request error: {0}")]
-    Request(#[from] reqwest::Error),
+    Request(#[from] turul_http::HttpError),
 
-    /// JSON parsing error.
-    #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
+    /// A response or a stream event is not the JSON that was expected.
+    #[error("Decode error: {0}")]
+    Decode(#[from] serde_json::Error),
 
     /// Proto-to-wrapper type conversion error.
     #[error("Type conversion error: {0}")]
     Conversion(String),
 
-    /// SSE stream error.
-    #[error("SSE error: {0}")]
-    Sse(String),
-
-    /// SSE stream closed unexpectedly.
-    #[error("SSE stream closed")]
-    StreamClosed,
+    /// An event stream could not be read on. It is the stream's last item.
+    #[error("Stream error: {0}")]
+    Stream(#[from] turul_sse::ReadError),
 
     /// gRPC transport error surfaced as a `tonic::Status`. The error
     /// carries the full status — call `reason()` to retrieve the

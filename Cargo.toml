@@ -34,17 +34,21 @@ members = [
   "examples/interop-clients/agent-role-critic/rust",
   "examples/interop-clients/post-task-hook/rust",
   "examples/interop-clients/remote-delegate/rust",
+  "benchmarks/server",
 ]
+# `.turul` holds the pinned checkouts. The load harness is its own workspace, so that no
+# change to this one changes the client that measures it.
+exclude = [".turul", "benchmarks/load"]
 
 [workspace.package]
-version = "0.2.16"
+version = "0.3.0"
 edition = "2024"
 authors = ["Nick Hortovanyi <nick@aussierobots.com.au>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/aussierobots/turul-a2a"
 keywords = ["a2a", "agent", "protocol", "async", "tokio"]
 categories = ["network-programming", "asynchronous", "web-programming::http-server", "api-bindings"]
-rust-version = "1.94"
+rust-version = "1.94.1"
 homepage = "https://aussierobots.com.au/turul-a2a.html"
 
 [workspace.dependencies]
@@ -52,7 +56,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 async-trait = "0.1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 url = "2"
@@ -78,20 +82,36 @@ tonic-build = "0.14"
 
 # Internal
 # HTTP server
-axum = { version = "0.8", features = ["json"] }
 futures = "0.3"
-tokio-stream = { version = "0.1", features = ["sync"] }
-tokio-util = "0.7"
+indexmap = "2.15"
+ctrlc = { version = "3.5", features = ["termination"] }
+event-listener = "5.4"
+tokio-stream = "0.1"
 tower = "0.5"
 hyper = "1"
 http = "1"
+percent-encoding = "2.3"
+serde_urlencoded = "0.7"
 http-body-util = "0.1"
 
+# Runtime and transport. Not on crates.io yet: scripts/fetch-turul.sh checks out the revisions in ci/*.rev.
+# Libraries use turul-rt-core, turul-http and turul-sse; applications and tests choose a backend through turul-rt.
+turul-rt-core = { path = ".turul/turul-rt/crates/turul-rt-core", version = "0.0.1" }
+turul-rt = { path = ".turul/turul-rt/crates/turul-rt", version = "0.0.1", default-features = false }
+turul-rt-native = { path = ".turul/turul-rt/crates/turul-rt-native", version = "0.0.1" }
+turul-rt-tokio = { path = ".turul/turul-rt/crates/turul-rt-tokio", version = "0.0.1" }
+turul-http = { path = ".turul/turul-http/crates/turul-http", version = "0.0.1" }
+turul-sse = { path = ".turul/turul-http/crates/turul-sse", version = "0.0.1" }
+
 # Auth / JWT
-jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
+# No backend feature here: turul-a2a-auth's features select it, so its tests
+# exercise the selection adopters get.
+jsonwebtoken = "12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
-# The TLS stack under reqwest; named directly only to recognise handshake errors.
+# Named to recognise handshake errors, and by tests and examples to build TLS configurations.
 rustls = { version = "0.23", default-features = false }
+rustls-platform-verifier = "0.7"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tracing-subscriber = { version = "0.3", features = ["registry"] }
 
 # Local-environment loading for example agents — opt-in per crate
@@ -130,20 +150,20 @@ bytes = "1"
 # turul-agent-skills owns the SKILL.md format (Agent Skills specification).
 # jsonschema supports Draft 2020-12 and is the most widely used Rust validator.
 turul-agent-skills = "0.1"
-jsonschema = "0.60"
+jsonschema = "0.68"
 
-turul-a2a = { version = "0.2.16", path = "crates/turul-a2a" }
-turul-a2a-proto = { version = "0.2.16", path = "crates/turul-a2a-proto" }
-turul-a2a-types = { version = "0.2.16", path = "crates/turul-a2a-types" }
-turul-a2a-aws-lambda = { version = "0.2.16", path = "crates/turul-a2a-aws-lambda" }
+turul-a2a = { version = "0.3.0", path = "crates/turul-a2a" }
+turul-a2a-proto = { version = "0.3.0", path = "crates/turul-a2a-proto" }
+turul-a2a-types = { version = "0.3.0", path = "crates/turul-a2a-types" }
+turul-a2a-aws-lambda = { version = "0.3.0", path = "crates/turul-a2a-aws-lambda" }
 # Path-only: turul-a2a dev-depends on the client and auth crates, and both
 # depend on turul-a2a. A versioned dev-dep would make `cargo publish` of
 # turul-a2a wait on a release that cannot exist yet; cargo strips path-only
 # dev-deps at package time.
 turul-a2a-client = { path = "crates/turul-a2a-client" }
 turul-a2a-auth = { path = "crates/turul-a2a-auth" }
-turul-a2a-patterns = { version = "0.2.16", path = "crates/turul-a2a-patterns" }
-turul-jwt-validator = "0.3.5"
+turul-a2a-patterns = { version = "0.3.0", path = "crates/turul-a2a-patterns" }
+turul-jwt-validator = { version = "0.4", default-features = false }
 
 # Sibling repo turul-llm — provider-neutral LLM client abstraction +
 # adapters. Published to crates.io as of 2026-05-23 at v0.1.0; consumed

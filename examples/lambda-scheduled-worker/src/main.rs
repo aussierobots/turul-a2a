@@ -38,16 +38,21 @@
 //!      batch size so a post-outage backlog recovers over several
 //!      ticks rather than overwhelming the Lambda.
 
+use rustls_platform_verifier::BuilderVerifierExt;
 use std::sync::Arc;
+use turul_a2a::push::PushTransport;
+use turul_rt::net::Net;
 
 use aws_lambda_events::event::eventbridge::EventBridgeEvent;
 use lambda_runtime::{Error, LambdaEvent, service_fn};
 use turul_a2a::push::delivery::{PushDeliveryConfig, PushDeliveryWorker};
 use turul_a2a::push::{A2aPushDeliveryStore, PushDispatcher};
+use turul_a2a::server::Service;
 use turul_a2a::storage::{A2aPushNotificationStorage, A2aTaskStorage, InMemoryA2aStorage};
 use turul_a2a_aws_lambda::{
     LambdaScheduledRecoveryConfig, LambdaScheduledRecoveryHandler, LambdaScheduledRecoveryResponse,
 };
+use turul_rt::RuntimeHandle;
 
 /// Replace this with the shared backend the request Lambda uses
 /// (e.g. `DynamoDbA2aStorage::new(config).await?`). Same-backend
@@ -57,7 +62,7 @@ fn build_storage() -> Arc<InMemoryA2aStorage> {
     Arc::new(InMemoryA2aStorage::new().with_push_dispatch_enabled(true))
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), Error> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -104,8 +109,17 @@ fn build_handler() -> Result<LambdaScheduledRecoveryHandler, Error> {
         delivery_cfg,
         None,
         format!("scheduled-worker-{}", instance_tag()),
+        push_transport()?,
     ));
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, task_storage));
+    // Deliveries run on this scope, which lasts as long as the process.
+    let (scope, service) = Service::on(RuntimeHandle::current());
+    std::mem::forget(scope);
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        task_storage,
+        service,
+    ));
 
     Ok(
         LambdaScheduledRecoveryHandler::new(dispatcher, delivery).with_config(
@@ -126,13 +140,23 @@ fn instance_tag() -> String {
     format!("{now:x}-{}", std::process::id())
 }
 
+/// Posts from this runtime, trusting what the operating system trusts.
+fn push_transport() -> Result<PushTransport, Box<dyn std::error::Error + Send + Sync>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(PushTransport::new(Net::current()?, Arc::new(tls))?)
+}
+
 #[cfg(test)]
 mod tests {
     use aws_lambda_events::event::eventbridge::EventBridgeEvent;
 
     /// The handler `main` runs builds without AWS access, and a tick over
     /// an empty backend finds and reports nothing.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handler_builds_and_an_empty_tick_is_a_no_op() {
         let handler = super::build_handler().expect("handler builds");
         let response = handler

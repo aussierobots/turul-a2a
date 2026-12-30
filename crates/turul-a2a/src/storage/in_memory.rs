@@ -1,9 +1,14 @@
 //! In-memory storage backend, the default for tests and single-process servers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::hash::Hash;
+use std::ops::Bound;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use indexmap::IndexMap;
 use tokio::sync::RwLock;
 use turul_a2a_types::{Artifact, Message, Task, TaskStatus};
 
@@ -111,12 +116,193 @@ impl StoredDeliveryClaim {
 /// `A2aPushDeliveryStore::record_pending_dispatch` writes.
 type PendingDispatchKey = (String, String, u64);
 
-/// In-memory event-log shape: per `EventKey`, the full history of
+/// In-memory event-log shape: per `EventKey`, the history of
 /// `(event_sequence, event, appended_at)` tuples the atomic store
-/// appended. `appended_at` is the wall-clock append time, the age
-/// basis for TTL-driven cleanup. It is storage-internal and stripped
-/// before events are returned over the trait surface.
-type EventLog = Vec<(u64, StreamEvent, std::time::SystemTime)>;
+/// appended. `appended_at` is the age basis for TTL-driven cleanup. It is
+/// read from a monotonic clock while the events lock is held, so a log is
+/// ordered by age and the expired entries are always at its front. It is
+/// storage-internal and stripped before events are returned over the trait
+/// surface.
+type EventLog = VecDeque<(u64, StreamEvent, Instant)>;
+
+/// The most rows a cleanup handles in one hold of a write lock. A request
+/// takes these locks many times, and each time can wait behind a hold, so
+/// the holds are kept far shorter than the delete batches of a database.
+const MAX_ROWS_PER_HOLD: usize = 16;
+
+/// What a sweep did with one map entry.
+struct Swept {
+    /// Rows deleted, or one for an entry that was only examined.
+    work: usize,
+    deleted: u64,
+    remove_entry: bool,
+    /// The batch ran out with more to delete in this entry.
+    unfinished: bool,
+}
+
+impl Swept {
+    fn row(expired: bool) -> Self {
+        Self {
+            work: 1,
+            deleted: u64::from(expired),
+            remove_entry: expired,
+            unfinished: false,
+        }
+    }
+}
+
+/// Visits the entries of `map` and returns the rows deleted. The write lock
+/// is released, and other tasks are let run, after each `batch` of work;
+/// `visit` is given what remains of the batch. The sweep resumes at the
+/// position where it stopped and ends where the map ended when it began. An
+/// entry that a concurrent removal moves behind that position waits for the
+/// next sweep.
+async fn sweep<K: Hash + Eq, V>(
+    map: &RwLock<IndexMap<K, V>>,
+    batch: usize,
+    mut visit: impl FnMut(&mut V, usize) -> Swept,
+) -> u64 {
+    let mut at = 0;
+    let mut end = None;
+    let mut deleted = 0;
+    loop {
+        let mut guard = map.write().await;
+        let end = end.get_or_insert(guard.len());
+        let mut budget = batch;
+        let mut removed = Vec::new();
+        let mut done = false;
+        while budget > 0 {
+            let next = guard.get_index_mut(at).filter(|_| at < *end);
+            let Some((_, value)) = next else {
+                done = true;
+                break;
+            };
+            let swept = visit(value, budget);
+            deleted += swept.deleted;
+            budget = budget.saturating_sub(swept.work.max(1));
+            if swept.remove_entry {
+                // The last entry takes this position and is visited next.
+                removed.extend(guard.swap_remove_index(at));
+                *end = (*end).min(guard.len());
+            } else if !swept.unfinished {
+                at += 1;
+            }
+        }
+        drop(guard);
+        // Freed outside the lock: an expired task takes far longer to free
+        // than to remove, and every request wants the lock several times.
+        drop(removed);
+        if done {
+            return deleted;
+        }
+        yield_now().await;
+    }
+}
+
+/// [`sweep`] for an ordered map, resuming after the last key it visited.
+async fn sweep_ordered<K: Ord + Clone, V>(
+    map: &RwLock<BTreeMap<K, V>>,
+    batch: usize,
+    expired: impl Fn(&V) -> bool,
+) -> u64 {
+    let mut from: Bound<K> = Bound::Unbounded;
+    let mut deleted = 0;
+    loop {
+        let mut guard = map.write().await;
+        let mut examined = 0;
+        let mut last = None;
+        let mut remove = Vec::new();
+        for (key, value) in guard.range((from, Bound::Unbounded)).take(batch) {
+            examined += 1;
+            last = Some(key);
+            if expired(value) {
+                remove.push(key.clone());
+            }
+        }
+        let next = last.filter(|_| examined == batch).cloned();
+        deleted += remove.len() as u64;
+        for key in remove {
+            guard.remove(&key);
+        }
+        drop(guard);
+        match next {
+            Some(key) => from = Bound::Excluded(key),
+            None => return deleted,
+        }
+        yield_now().await;
+    }
+}
+
+impl InMemoryA2aStorage {
+    /// Drops the entries of `map` whose task nothing can refer to any more:
+    /// the task is deleted and no push delivery of it is pending or in
+    /// progress. With `events_keep`, an entry also stays while the task has
+    /// events. Holds the locks for `batch` entries at a time.
+    async fn forget_orphans<K: Hash + Eq, V>(
+        &self,
+        map: &RwLock<IndexMap<K, V>>,
+        batch: usize,
+        task_of: impl Fn(&K) -> TaskKey,
+        events_keep: bool,
+    ) {
+        let mut at = 0;
+        let mut end = None;
+        loop {
+            // In the order the atomic commits take them.
+            let tasks = self.tasks.read().await;
+            let mut entries = map.write().await;
+            let events = self.events.read().await;
+            let pending = self.pending_dispatches.read().await;
+            let claims = self.push_delivery_claims.read().await;
+
+            let end = end.get_or_insert(entries.len());
+            for _ in 0..batch {
+                if at >= *end {
+                    return;
+                }
+                let Some((key, _)) = entries.get_index(at) else {
+                    return;
+                };
+                let task = task_of(key);
+                let (tenant, task_id) = &task;
+                let referenced = tasks.contains_key(&task)
+                    || events_keep && events.contains_key(&task)
+                    || pending
+                        .range((tenant.clone(), task_id.clone(), 0)..)
+                        .next()
+                        .is_some_and(|((t, id, _), _)| t == tenant && id == task_id)
+                    || claims
+                        .range((tenant.clone(), task_id.clone(), 0, String::new())..)
+                        .take_while(|((t, id, ..), _)| t == tenant && id == task_id)
+                        .any(|(_, claim)| {
+                            matches!(claim.status, ClaimStatus::Pending | ClaimStatus::Attempting)
+                        });
+                if referenced {
+                    at += 1;
+                } else {
+                    entries.swap_remove_index(at);
+                    *end = (*end).min(entries.len());
+                }
+            }
+            drop((tasks, entries, events, pending, claims));
+            yield_now().await;
+        }
+    }
+}
+
+/// Returns to the executor once, so a long sweep does not hold its thread.
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
 
 /// An in-memory A2A storage backend.
 ///
@@ -125,12 +311,12 @@ type EventLog = Vec<(u64, StreamEvent, std::time::SystemTime)>;
 /// the server consumes is backed by one concrete instance.
 #[derive(Clone)]
 pub struct InMemoryA2aStorage {
-    tasks: Arc<RwLock<HashMap<TaskKey, StoredTask>>>,
-    push_configs: Arc<RwLock<HashMap<PushConfigKey, StoredPushConfig>>>,
-    events: Arc<RwLock<HashMap<EventKey, EventLog>>>,
-    event_counters: Arc<RwLock<HashMap<EventKey, u64>>>,
-    push_delivery_claims: Arc<RwLock<HashMap<PushDeliveryKey, StoredDeliveryClaim>>>,
-    pending_dispatches: Arc<RwLock<HashMap<PendingDispatchKey, StoredPendingDispatch>>>,
+    tasks: Arc<RwLock<IndexMap<TaskKey, StoredTask>>>,
+    push_configs: Arc<RwLock<IndexMap<PushConfigKey, StoredPushConfig>>>,
+    events: Arc<RwLock<IndexMap<EventKey, EventLog>>>,
+    event_counters: Arc<RwLock<IndexMap<EventKey, u64>>>,
+    push_delivery_claims: Arc<RwLock<BTreeMap<PushDeliveryKey, StoredDeliveryClaim>>>,
+    pending_dispatches: Arc<RwLock<BTreeMap<PendingDispatchKey, StoredPendingDispatch>>>,
     /// opt-in: when true, `update_task_status_with_events`
     /// writes an `a2a_push_pending_dispatches` row atomically with the
     /// task/event commit for terminal `StreamEvent::StatusUpdate` events.
@@ -142,15 +328,6 @@ pub struct InMemoryA2aStorage {
     /// events older than the window and terminal tasks older than the
     /// window.
     retention: RetentionConfig,
-    #[cfg(test)]
-    cas_hook: Arc<RwLock<Option<CasHook>>>,
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-struct CasHook {
-    paused: Arc<tokio::sync::Notify>,
-    resume: Arc<tokio::sync::Notify>,
 }
 
 /// Backing row for a pending-dispatch marker. Mirrors the public
@@ -176,16 +353,14 @@ impl InMemoryA2aStorage {
     /// Creates an empty store with retention and push-dispatch markers disabled.
     pub fn new() -> Self {
         Self {
-            tasks: Arc::new(RwLock::new(HashMap::new())),
-            push_configs: Arc::new(RwLock::new(HashMap::new())),
-            events: Arc::new(RwLock::new(HashMap::new())),
-            event_counters: Arc::new(RwLock::new(HashMap::new())),
-            push_delivery_claims: Arc::new(RwLock::new(HashMap::new())),
-            pending_dispatches: Arc::new(RwLock::new(HashMap::new())),
+            tasks: Arc::new(RwLock::new(IndexMap::new())),
+            push_configs: Arc::new(RwLock::new(IndexMap::new())),
+            events: Arc::new(RwLock::new(IndexMap::new())),
+            event_counters: Arc::new(RwLock::new(IndexMap::new())),
+            push_delivery_claims: Arc::new(RwLock::new(BTreeMap::new())),
+            pending_dispatches: Arc::new(RwLock::new(BTreeMap::new())),
             push_dispatch_enabled: false,
             retention: RetentionConfig::DISABLED,
-            #[cfg(test)]
-            cas_hook: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -204,16 +379,6 @@ impl InMemoryA2aStorage {
     pub fn with_push_dispatch_enabled(mut self, enabled: bool) -> Self {
         self.push_dispatch_enabled = enabled;
         self
-    }
-
-    #[cfg(test)]
-    async fn install_cas_race_hook(&self) -> CasHook {
-        let hook = CasHook {
-            paused: Arc::new(tokio::sync::Notify::new()),
-            resume: Arc::new(tokio::sync::Notify::new()),
-        };
-        *self.cas_hook.write().await = Some(hook.clone());
-        hook
     }
 }
 
@@ -327,7 +492,7 @@ impl A2aTaskStorage for InMemoryA2aStorage {
         let mut tasks = self.tasks.write().await;
         match tasks.get(&key) {
             Some(stored) if stored.owner == owner => {
-                tasks.remove(&key);
+                tasks.swap_remove(&key);
                 Ok(true)
             }
             _ => Ok(false),
@@ -740,75 +905,19 @@ impl A2aPushNotificationStorage for InMemoryA2aStorage {
             config.id.clone(),
         );
 
-        // Causal-floor CAS in two reads:
-        //   1. Read `latest_event_sequence` (brief `tasks` read guard).
-        //   2. Re-read under a held `tasks` read guard and compare; if
-        //      unchanged, insert the config + stamp under a `push_configs`
-        //      write guard held concurrently with the `tasks` read guard.
-        //      If the re-read disagrees, a concurrent atomic commit
-        //      advanced the floor — retry with bounded backoff.
-        //
-        // The two reads leave an observable window between them that the
-        // test hook instruments; in production the window is nanoseconds.
-        const MAX_ATTEMPTS: u32 = 5;
-        let backoffs_ms: [u64; 4] = [10, 50, 250, 1000];
-        for attempt in 0..MAX_ATTEMPTS {
-            let seq_read = {
-                let tasks = self.tasks.read().await;
-                tasks
-                    .get(&task_key)
-                    .map(|t| t.latest_event_sequence)
-                    .unwrap_or(0)
-            };
-
-            #[cfg(test)]
-            {
-                // Test-only: allow a deterministic interleaving between
-                // the initial read and the re-read below so the CAS
-                // retry path is exercised.
-                let hook = { self.cas_hook.read().await.clone() };
-                if let Some(h) = hook {
-                    h.paused.notify_waiters();
-                    h.resume.notified().await;
-                }
-            }
-
-            // Second read: re-acquire tasks read guard. While we hold it,
-            // no `update_task_*_with_events` can acquire tasks.write().
-            // Re-read under the guard; if it matches `seq_read`, the
-            // CAS has succeeded and we insert while the guard is held.
-            let tasks_guard = self.tasks.read().await;
-            let seq_now = tasks_guard
-                .get(&task_key)
-                .map(|t| t.latest_event_sequence)
-                .unwrap_or(0);
-            if seq_now != seq_read {
-                drop(tasks_guard);
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    return Err(A2aStorageError::CreateConfigCasTimeout {
-                        tenant: tenant.into(),
-                        task_id: config.task_id.clone(),
-                    });
-                }
-                let ms = backoffs_ms[attempt as usize];
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                continue;
-            }
-
-            self.push_configs.write().await.insert(
-                push_key,
-                StoredPushConfig {
-                    config: config.clone(),
-                    registered_after_event_sequence: seq_read,
-                },
-            );
-            drop(tasks_guard);
-            return Ok(config);
-        }
-        Err(A2aStorageError::CreateConfigCasTimeout {
-            tenant: tenant.into(),
-            task_id: config.task_id.clone(),
-        })
+        // The config is stamped with the task's latest event sequence, its causal floor.
+        // Commits need `tasks` for writing, so none lands between the read and the insert.
+        let tasks = self.tasks.read().await;
+        let floor = tasks.get(&task_key).map_or(0, |t| t.latest_event_sequence);
+        self.push_configs.write().await.insert(
+            push_key,
+            StoredPushConfig {
+                config: config.clone(),
+                registered_after_event_sequence: floor,
+            },
+        );
+        drop(tasks);
+        Ok(config)
     }
 
     async fn get_config(
@@ -887,7 +996,7 @@ impl A2aPushNotificationStorage for InMemoryA2aStorage {
             task_id.to_string(),
             config_id.to_string(),
         );
-        self.push_configs.write().await.remove(&key);
+        self.push_configs.write().await.swap_remove(&key);
         Ok(()) // Idempotent
     }
 
@@ -964,8 +1073,8 @@ impl A2aEventStore for InMemoryA2aStorage {
 
         events
             .entry(key)
-            .or_insert_with(Vec::new)
-            .push((seq, event, std::time::SystemTime::now()));
+            .or_default()
+            .push_back((seq, event, Instant::now()));
 
         Ok(seq)
     }
@@ -999,107 +1108,62 @@ impl A2aEventStore for InMemoryA2aStorage {
     async fn cleanup_expired(&self) -> Result<u64, A2aStorageError> {
         let task_ttl_seconds = self.retention.task_ttl_seconds;
         let event_ttl_seconds = self.retention.event_ttl_seconds;
-        let batch = self.retention.batch();
+        let batch = self.retention.batch().min(MAX_ROWS_PER_HOLD);
         let now = std::time::SystemTime::now();
 
         // Failed push deliveries past their retention, independent of
         // the task and event TTLs.
-        let mut removed: u64 = {
-            let mut claims = self.push_delivery_claims.write().await;
-            let before = claims.len();
-            claims.retain(|_, row| !(row.status == ClaimStatus::GaveUp && row.expires_at < now));
-            (before - claims.len()) as u64
-        };
-
-        // Zero TTLs disable expiry for that row class; nothing more to
-        // do when both are off.
-        if task_ttl_seconds == 0 && event_ttl_seconds == 0 {
-            return Ok(removed);
-        }
-
-        let now_secs = now
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let mut removed = sweep_ordered(&self.push_delivery_claims, batch, |row| {
+            row.status == ClaimStatus::GaveUp && row.expires_at < now
+        })
+        .await;
 
         // Tasks: age-based on `updated_at`, terminal tasks only. A live
-        // task is never reaped however old. Removed in
-        // batches of `batch`, dropping the write lock between batches so
-        // a large sweep does not stall concurrent access.
+        // task is never reaped however old.
         if task_ttl_seconds > 0 {
-            loop {
-                let mut tasks = self.tasks.write().await;
-                let expired: Vec<TaskKey> = tasks
-                    .iter()
-                    .filter(|(_, stored)| {
-                        stored
-                            .task
-                            .status()
-                            .and_then(|s| s.state().ok())
-                            .is_some_and(turul_a2a_types::state_machine::is_terminal)
-                            && epoch_secs(&stored.updated_at)
-                                .map(|t| now_secs.saturating_sub(t) >= task_ttl_seconds)
-                                .unwrap_or(false)
-                    })
-                    .map(|(key, _)| key.clone())
-                    .take(batch)
-                    .collect();
-                let n = expired.len();
-                for key in expired {
-                    tasks.remove(&key);
-                }
-                drop(tasks);
-                removed += n as u64;
-                if n < batch {
-                    break;
-                }
-            }
+            let now_secs = now
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            removed += sweep(&self.tasks, batch, |stored, _| {
+                Swept::row(
+                    stored
+                        .task
+                        .status()
+                        .and_then(|s| s.state().ok())
+                        .is_some_and(turul_a2a_types::state_machine::is_terminal)
+                        && epoch_secs(&stored.updated_at)
+                            .is_some_and(|t| now_secs.saturating_sub(t) >= task_ttl_seconds),
+                )
+            })
+            .await;
         }
 
-        // Events: age-based on each entry's append time. Expired entries
-        // are dropped in place and an emptied task log is removed; the
-        // per-batch budget and lock release mirror the task sweep.
+        // Events: age-based on each entry's append time, taken from the
+        // front of each log; an emptied log is removed.
         if event_ttl_seconds > 0 {
-            let cutoff = std::time::Duration::from_secs(event_ttl_seconds);
-            loop {
-                let mut events = self.events.write().await;
-                let mut n = 0usize;
-                let mut emptied: Vec<EventKey> = Vec::new();
-                'scan: for (key, log) in events.iter_mut() {
-                    let mut i = 0;
-                    while i < log.len() {
-                        let expired = now
-                            .duration_since(log[i].2)
-                            .map(|age| age >= cutoff)
-                            .unwrap_or(false);
-                        if expired {
-                            log.remove(i);
-                            n += 1;
-                            if n >= batch {
-                                if log.is_empty() {
-                                    emptied.push(key.clone());
-                                }
-                                break 'scan;
-                            }
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    if log.is_empty() {
-                        emptied.push(key.clone());
-                    }
+            let ttl = Duration::from_secs(event_ttl_seconds);
+            let expired = |entry: &(u64, StreamEvent, Instant)| entry.2.elapsed() >= ttl;
+            removed += sweep(&self.events, batch, |log, budget| {
+                let n = log.iter().take(budget).take_while(|e| expired(e)).count();
+                log.drain(..n);
+                Swept {
+                    work: n,
+                    deleted: n as u64,
+                    remove_entry: log.is_empty(),
+                    unfinished: n == budget && log.front().is_some_and(expired),
                 }
-                for key in &emptied {
-                    if events.get(key).is_some_and(|log| log.is_empty()) {
-                        events.remove(key);
-                    }
-                }
-                drop(events);
-                removed += n as u64;
-                if n < batch {
-                    break;
-                }
-            }
+            })
+            .await;
+        }
+
+        // Neither is counted: they are bookkeeping and sub-records of tasks.
+        self.forget_orphans(&self.event_counters, batch, TaskKey::clone, true)
+            .await;
+        if task_ttl_seconds > 0 {
+            let task_of = |(tenant, task_id, _): &PushConfigKey| (tenant.clone(), task_id.clone());
+            self.forget_orphans(&self.push_configs, batch, task_of, false)
+                .await;
         }
 
         Ok(removed)
@@ -1142,7 +1206,7 @@ impl A2aAtomicStore for InMemoryA2aStorage {
             *counter += 1;
             let seq = *counter;
             sequences.push(seq);
-            task_events.push((seq, event, std::time::SystemTime::now()));
+            task_events.push_back((seq, event, Instant::now()));
         }
 
         // latest_event_sequence = max(0, new_seqs). Maintained
@@ -1178,22 +1242,18 @@ impl A2aAtomicStore for InMemoryA2aStorage {
         // tasks → event_counters → events → pending_dispatches.
         // The last guard is held only when the push_dispatch opt-in is on
         // so the non-push path never contends on it.
-        // Pending-dispatch optimization: acquire a READ guard on
-        // push_configs BEFORE the tasks write, in consistent lock
-        // order, so the marker-write loop below can check whether any
-        // config exists for the task and skip the marker when zero
-        // configs are registered. A config registered after terminal
-        // is not eligible for that terminal event anyway (the
-        // `registered_after_event_sequence` eligibility filter
-        // excludes it), so the check is safe without adding
-        // read-modify-write atomicity against concurrent config
-        // registration.
+        // A READ guard on push_configs lets the marker-write loop below
+        // skip the marker when no config exists for the task. A config
+        // registered after a terminal event is not eligible for it anyway
+        // (the `registered_after_event_sequence` filter excludes it), so
+        // this needs no read-modify-write atomicity against registration.
+        // Taken after `tasks`, the order `create_config` takes the two.
+        let mut tasks = self.tasks.write().await;
         let push_configs_snapshot = if self.push_dispatch_enabled {
             Some(self.push_configs.read().await)
         } else {
             None
         };
-        let mut tasks = self.tasks.write().await;
         let mut counters = self.event_counters.write().await;
         let mut event_map = self.events.write().await;
         let mut pending_dispatches = if self.push_dispatch_enabled {
@@ -1303,7 +1363,7 @@ impl A2aAtomicStore for InMemoryA2aStorage {
                 }
             }
 
-            task_events.push((seq, event, std::time::SystemTime::now()));
+            task_events.push_back((seq, event, Instant::now()));
         }
 
         // Maintain latest_event_sequence UNCONDITIONALLY: monotonic
@@ -1398,7 +1458,7 @@ impl A2aAtomicStore for InMemoryA2aStorage {
             *counter += 1;
             let seq = *counter;
             sequences.push(seq);
-            task_events.push((seq, event, std::time::SystemTime::now()));
+            task_events.push_back((seq, event, Instant::now()));
         }
 
         // Maintain latest_event_sequence UNCONDITIONALLY: monotonic
@@ -1826,218 +1886,218 @@ mod tests {
         InMemoryA2aStorage::new()
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_create_and_retrieve() {
         parity_tests::test_create_and_retrieve(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_state_machine_enforcement() {
         parity_tests::test_state_machine_enforcement(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_state_rejection() {
         parity_tests::test_terminal_state_rejection(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_tenant_isolation() {
         parity_tests::test_tenant_isolation(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_owner_isolation() {
         parity_tests::test_owner_isolation(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_history_length() {
         parity_tests::test_history_length(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_pagination() {
         parity_tests::test_list_pagination(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_pagination_exact_multiple() {
         parity_tests::test_list_pagination_exact_multiple(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_page_size_bounds() {
         parity_tests::test_list_page_size_bounds(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_status_timestamp_after() {
         parity_tests::test_list_status_timestamp_after(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_filter_by_status() {
         parity_tests::test_list_filter_by_status(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_filter_by_context_id() {
         parity_tests::test_list_filter_by_context_id(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_append_message() {
         parity_tests::test_append_message(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_append_artifact() {
         parity_tests::test_append_artifact(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_task_count() {
         parity_tests::test_task_count(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_crud() {
         parity_tests::test_push_config_crud(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_list_pagination() {
         parity_tests::test_push_config_list_pagination(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_list_pagination_exact_multiple() {
         parity_tests::test_push_config_list_pagination_exact_multiple(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_idempotent_delete() {
         parity_tests::test_push_config_idempotent_delete(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_tenant_isolation() {
         parity_tests::test_push_config_tenant_isolation(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_owner_isolation_mutations() {
         parity_tests::test_owner_isolation_mutations(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_chunk_semantics() {
         parity_tests::test_artifact_chunk_semantics(&storage()).await;
     }
 
     // Artifact storage separation contract scenarios
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_separation_roundtrip() {
         parity_tests::test_artifact_separation_roundtrip(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_chunks_survive_status_transition() {
         parity_tests::test_artifact_chunks_survive_status_transition(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_removal_via_full_task_write() {
         parity_tests::test_artifact_removal_via_full_task_write(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_orders_by_status_timestamp() {
         parity_tests::test_list_orders_by_status_timestamp(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_include_artifacts_branches() {
         parity_tests::test_list_include_artifacts_branches(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_create_task_with_artifacts() {
         parity_tests::test_create_task_with_artifacts(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_delete_task_removes_artifact_records() {
         parity_tests::test_delete_task_removes_artifact_records(&storage()).await;
     }
 
     // Event store parity tests
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_append_and_retrieve() {
         parity_tests::test_event_append_and_retrieve(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_monotonic_ordering() {
         parity_tests::test_event_monotonic_ordering(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_per_task_isolation() {
         parity_tests::test_event_per_task_isolation(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_tenant_isolation() {
         parity_tests::test_event_tenant_isolation(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_latest_sequence() {
         parity_tests::test_event_latest_sequence(&storage()).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_empty_task() {
         parity_tests::test_event_empty_task(&storage()).await;
     }
 
     // Atomic store parity tests
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_create_task_with_events() {
         let s = storage();
         parity_tests::test_atomic_create_task_with_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_update_status_with_events() {
         let s = storage();
         parity_tests::test_atomic_update_status_with_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_read_your_writes_across_traits() {
         let s = storage();
         parity_tests::test_read_your_writes_across_traits(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_status_rejects_invalid_transition() {
         let s = storage();
         parity_tests::test_atomic_status_rejects_invalid_transition(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_update_task_with_events() {
         let s = storage();
         parity_tests::test_atomic_update_task_with_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_terminal_with_new_artifact_in_one_call() {
         let s = storage();
         parity_tests::test_atomic_terminal_with_new_artifact_in_one_call(&s, &s, &s).await;
@@ -2045,7 +2105,7 @@ mod tests {
 
     // Terminal-write CAS parity tests.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_cas_single_winner_on_concurrent_terminals() {
         let s = std::sync::Arc::new(storage());
         parity_tests::test_terminal_cas_single_winner_on_concurrent_terminals(
@@ -2056,7 +2116,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_cas_single_winner_from_submitted_includes_rejected() {
         let s = std::sync::Arc::new(storage());
         parity_tests::test_terminal_cas_single_winner_from_submitted_includes_rejected(
@@ -2067,19 +2127,19 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_cas_rejects_sequential_second_terminal() {
         let s = storage();
         parity_tests::test_terminal_cas_rejects_sequential_second_terminal(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_update_task_with_events_rejects_terminal_already_set() {
         let s = storage();
         parity_tests::test_update_task_with_events_rejects_terminal_already_set(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_invalid_transition_distinct_from_terminal_already_set() {
         let s = storage();
         parity_tests::test_invalid_transition_distinct_from_terminal_already_set(&s, &s).await;
@@ -2087,93 +2147,337 @@ mod tests {
 
     // TTL / retention cleanup parity.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_survives_within_ttl() {
         let s = storage().with_retention(RetentionConfig::new(3600, 3600));
         parity_tests::test_cleanup_survives_within_ttl(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_reaps_events_and_tasks_past_ttl() {
         let s = storage().with_retention(RetentionConfig::new(1, 1));
         parity_tests::test_cleanup_reaps_events_and_tasks_past_ttl(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_reaps_terminal_task_past_ttl() {
         let s = storage().with_retention(RetentionConfig::new(1, 0));
         parity_tests::test_cleanup_reaps_terminal_task_past_ttl(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_cleanup_removes_the_push_configs_of_deleted_tasks() {
+        let s = storage().with_retention(RetentionConfig::new(1, 1));
+        parity_tests::test_cleanup_removes_the_push_configs_of_deleted_tasks(&s, &s, &s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_sequence_continues_after_a_retained_tasks_events_expire() {
+        let s = storage().with_retention(RetentionConfig::new(0, 1));
+        parity_tests::test_sequence_continues_after_a_retained_tasks_events_expire(&s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_reaps_only_terminal_tasks() {
         let s = storage().with_retention(RetentionConfig::new(1, 1));
         parity_tests::test_cleanup_reaps_only_terminal_tasks(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_batched_drains_beyond_batch_size() {
         let s = storage().with_retention(RetentionConfig::new(1, 1).with_batch_size(2));
         parity_tests::test_cleanup_batched_drains_beyond_batch_size(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_zero_ttl_keeps_everything() {
         let s = storage().with_retention(RetentionConfig::DISABLED);
         parity_tests::test_cleanup_zero_ttl_keeps_everything(&s, &s, &s).await;
     }
 
+    /// `count` completed tasks in `tenant`, each with one event.
+    async fn completed_tasks(s: &InMemoryA2aStorage, tenant: &str, count: usize) {
+        for i in 0..count {
+            let task = Task::new(
+                format!("t{i}"),
+                TaskStatus::new(turul_a2a_types::TaskState::Completed),
+            );
+            s.create_task(tenant, "owner", task).await.unwrap();
+            s.append_event(tenant, &format!("t{i}"), an_event())
+                .await
+                .unwrap();
+        }
+    }
+
+    fn an_event() -> StreamEvent {
+        StreamEvent::StatusUpdate {
+            status_update: crate::streaming::StatusUpdatePayload {
+                task_id: "t".into(),
+                context_id: "c".into(),
+                status: serde_json::json!({"state": "TASK_STATE_WORKING"}),
+            },
+        }
+    }
+
+    /// Makes everything stored in `tenant` older than any TTL used here.
+    async fn age(s: &InMemoryA2aStorage, tenant: &str) {
+        for stored in s.tasks.write().await.values_mut() {
+            if stored.tenant == tenant {
+                stored.updated_at = "0000000000.000".into();
+            }
+        }
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .expect("the clock has run for ten seconds");
+        for (key, log) in s.events.write().await.iter_mut() {
+            if key.0 == tenant {
+                log.iter_mut().for_each(|entry| entry.2 = past);
+            }
+        }
+    }
+
+    async fn event_count(s: &InMemoryA2aStorage) -> usize {
+        s.events.read().await.values().map(VecDeque::len).sum()
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn cleanup_releases_the_lock_after_each_batch_of_tasks() {
+        let s = storage().with_retention(RetentionConfig::new(5, 0).with_batch_size(2));
+        completed_tasks(&s, "a", 10).await;
+        age(&s, "a").await;
+
+        let mut sweep = std::pin::pin!(s.cleanup_expired());
+        let mut holds = 0;
+        let mut left = 10;
+        while futures::poll!(sweep.as_mut()).is_pending() {
+            holds += 1;
+            let now = s.task_count().await.unwrap();
+            assert!(left - now <= 2, "removed {} in one hold", left - now);
+            left = now;
+        }
+        assert!(holds >= 5, "ten tasks in twos took {holds} holds");
+        assert_eq!(s.task_count().await.unwrap(), 0);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_large_batch_size_does_not_lengthen_a_lock_hold() {
+        let s = storage().with_retention(RetentionConfig::new(5, 0));
+        completed_tasks(&s, "a", 40).await;
+        age(&s, "a").await;
+
+        let mut sweep = std::pin::pin!(s.cleanup_expired());
+        assert!(futures::poll!(sweep.as_mut()).is_pending());
+        assert_eq!(s.task_count().await.unwrap(), 40 - MAX_ROWS_PER_HOLD);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn cleanup_bounds_what_it_examines_in_one_hold_even_when_nothing_expires() {
+        let s = storage().with_retention(RetentionConfig::new(5, 0).with_batch_size(2));
+        completed_tasks(&s, "a", 10).await;
+
+        let mut sweep = std::pin::pin!(s.cleanup_expired());
+        let mut pauses = 0;
+        while futures::poll!(sweep.as_mut()).is_pending() {
+            pauses += 1;
+        }
+        assert!(pauses >= 4, "ten tasks in twos, paused {pauses} times");
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn cleanup_drains_a_long_log_in_batches_and_keeps_the_newer_events_in_order() {
+        let s = storage().with_retention(RetentionConfig::new(0, 5).with_batch_size(2));
+        for _ in 0..5 {
+            s.append_event("a", "t", an_event()).await.unwrap();
+        }
+        age(&s, "a").await;
+        for _ in 0..3 {
+            s.append_event("a", "t", an_event()).await.unwrap();
+        }
+
+        let mut sweep = std::pin::pin!(s.cleanup_expired());
+        let mut holds = 0;
+        let mut left = 8;
+        while futures::poll!(sweep.as_mut()).is_pending() {
+            holds += 1;
+            let now = event_count(&s).await;
+            assert!(left - now <= 2, "removed {} in one hold", left - now);
+            left = now;
+        }
+        assert!(holds >= 2, "five events in twos took {holds} holds");
+        let kept: Vec<u64> = s
+            .get_events_after("a", "t", 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(seq, _)| seq)
+            .collect();
+        assert_eq!(kept, [6, 7, 8]);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn cleanup_leaves_another_tenants_fresh_rows_of_the_same_ids() {
+        let s = storage().with_retention(RetentionConfig::new(5, 5).with_batch_size(2));
+        completed_tasks(&s, "a", 3).await;
+        completed_tasks(&s, "b", 3).await;
+        age(&s, "a").await;
+
+        assert_eq!(s.cleanup_expired().await.unwrap(), 6);
+        for i in 0..3 {
+            let id = format!("t{i}");
+            assert!(s.get_task("a", &id, "owner", None).await.unwrap().is_none());
+            assert!(s.get_task("b", &id, "owner", None).await.unwrap().is_some());
+            assert_eq!(s.get_events_after("b", &id, 0).await.unwrap().len(), 1);
+        }
+    }
+
+    async fn counter_count(s: &InMemoryA2aStorage) -> usize {
+        s.event_counters.read().await.len()
+    }
+
+    async fn next_sequence(s: &InMemoryA2aStorage, tenant: &str, task_id: &str) -> u64 {
+        s.append_event(tenant, task_id, an_event()).await.unwrap()
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_retained_task_keeps_its_sequence_after_its_events_expire() {
+        let s = storage().with_retention(RetentionConfig::new(0, 5));
+        completed_tasks(&s, "a", 1).await;
+        age(&s, "a").await;
+
+        s.cleanup_expired().await.unwrap();
+
+        assert_eq!(event_count(&s).await, 0);
+        assert_eq!(next_sequence(&s, "a", "t0").await, 2);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn retained_events_keep_the_sequence_after_their_task_expires() {
+        let s = storage().with_retention(RetentionConfig::new(5, 0));
+        completed_tasks(&s, "a", 1).await;
+        age(&s, "a").await;
+
+        s.cleanup_expired().await.unwrap();
+
+        assert_eq!(s.task_count().await.unwrap(), 0);
+        assert_eq!(next_sequence(&s, "a", "t0").await, 2);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn the_counter_goes_with_the_last_of_the_task_and_its_events_in_its_own_tenant() {
+        let s = storage().with_retention(RetentionConfig::new(5, 5).with_batch_size(2));
+        completed_tasks(&s, "a", 5).await;
+        completed_tasks(&s, "b", 5).await;
+        age(&s, "a").await;
+
+        assert_eq!(
+            s.cleanup_expired().await.unwrap(),
+            10,
+            "counters not counted"
+        );
+
+        assert_eq!(counter_count(&s).await, 5);
+        for i in 0..5 {
+            assert_eq!(s.latest_sequence("b", &format!("t{i}")).await.unwrap(), 1);
+        }
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn an_outstanding_delivery_keeps_the_counter() {
+        let s = storage().with_retention(RetentionConfig::new(5, 5));
+        completed_tasks(&s, "a", 2).await;
+        age(&s, "a").await;
+        s.record_pending_dispatch("a", "owner", "t0", 1)
+            .await
+            .unwrap();
+        s.claim_delivery("a", "t1", 1, "cfg", "me", "owner", Duration::from_secs(60))
+            .await
+            .unwrap();
+
+        s.cleanup_expired().await.unwrap();
+        assert_eq!(counter_count(&s).await, 2);
+
+        s.delete_pending_dispatch("a", "t0", 1).await.unwrap();
+        for claim in s.push_delivery_claims.write().await.values_mut() {
+            claim.status = ClaimStatus::Succeeded;
+        }
+        s.cleanup_expired().await.unwrap();
+        assert_eq!(counter_count(&s).await, 0);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn commits_between_batches_keep_their_sequence() {
+        let s = storage().with_retention(RetentionConfig::new(5, 5).with_batch_size(1));
+        completed_tasks(&s, "a", 10).await;
+        age(&s, "a").await;
+        let live = Task::new("live", TaskStatus::new(turul_a2a_types::TaskState::Working));
+        s.create_task_with_events("z", "owner", live, vec![an_event()])
+            .await
+            .unwrap();
+
+        // Polled by hand from this task, so the runtime's budget must not park it
+        // between two locks: this task would then wait for the first one.
+        let mut sweep = std::pin::pin!(tokio::task::unconstrained(s.cleanup_expired()));
+        let mut last = 1;
+        while futures::poll!(sweep.as_mut()).is_pending() {
+            assert_eq!(next_sequence(&s, "z", "live").await, last + 1);
+            last += 1;
+        }
+        assert!(last > 10, "the live task was appended to between holds");
+        assert_eq!(counter_count(&s).await, 1);
+        assert_eq!(s.latest_sequence("z", "live").await.unwrap(), last);
+    }
+
     // Cancel-marker parity.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cancel_marker_roundtrip() {
         let s = storage();
         parity_tests::test_cancel_marker_roundtrip(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_supervisor_list_cancel_requested_parity() {
         let s = storage();
         parity_tests::test_supervisor_list_cancel_requested_parity(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_supervisor_executor_lease_parity() {
         let s = storage();
         parity_tests::test_supervisor_executor_lease_parity(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_supervisor_idle_client_held_parity() {
         let s = storage();
         parity_tests::test_supervisor_idle_client_held_parity(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_owner_isolation() {
         let s = storage();
         parity_tests::test_atomic_owner_isolation(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_tenant_isolation() {
         let s = storage();
         parity_tests::test_atomic_tenant_isolation(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_create_with_empty_events() {
         let s = storage();
         parity_tests::test_atomic_create_with_empty_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_sequence_continuity() {
         let s = storage();
         parity_tests::test_atomic_sequence_continuity(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_concurrent_sequence_integrity() {
         let s = std::sync::Arc::new(storage());
         parity_tests::test_atomic_concurrent_sequence_integrity(s).await;
@@ -2183,115 +2487,115 @@ mod tests {
     // A2aPushDeliveryStore parity.
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_is_exclusive() {
         let s = storage();
         parity_tests::test_push_claim_is_exclusive(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_expired_is_reclaimable() {
         let s = storage();
         parity_tests::test_push_claim_expired_is_reclaimable(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_outcome_fenced_to_current_claim() {
         let s = storage();
         parity_tests::test_push_outcome_fenced_to_current_claim(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_terminal_succeeded_blocks_reclaim() {
         let s = storage();
         parity_tests::test_push_claim_terminal_succeeded_blocks_reclaim(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_terminal_gaveup_blocks_reclaim() {
         let s = storage();
         parity_tests::test_push_claim_terminal_gaveup_blocks_reclaim(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_reaps_failed_deliveries_past_retention() {
         let s = storage();
         parity_tests::test_cleanup_reaps_failed_deliveries_past_retention(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_terminal_abandoned_blocks_reclaim_and_not_listed() {
         let s = storage();
         parity_tests::test_push_claim_terminal_abandoned_blocks_reclaim_and_not_listed(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_attempt_started_advances_count_and_status() {
         let s = storage();
         parity_tests::test_push_attempt_started_advances_count_and_status(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_attempt_started_is_fenced() {
         let s = storage();
         parity_tests::test_push_attempt_started_is_fenced(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_retry_outcome_keeps_claim_open() {
         let s = storage();
         parity_tests::test_push_retry_outcome_keeps_claim_open(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_outcome_idempotent_on_terminal() {
         let s = storage();
         parity_tests::test_push_outcome_idempotent_on_terminal(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_sweep_counts_expired_nonterminal_and_preserves_status() {
         let s = storage();
         parity_tests::test_push_sweep_counts_expired_nonterminal_and_preserves_status(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_list_reclaimable_filters_and_returns_identity() {
         let s = storage();
         parity_tests::test_push_list_reclaimable_filters_and_returns_identity(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_list_failed_filters_and_orders() {
         let s = storage();
         parity_tests::test_push_list_failed_filters_and_orders(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_list_failed_is_tenant_scoped() {
         let s = storage();
         parity_tests::test_push_list_failed_is_tenant_scoped(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_failed_delivery_diagnostics_roundtrip() {
         let s = storage();
         parity_tests::test_push_failed_delivery_diagnostics_roundtrip(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_attempt_started_rejected_after_terminal() {
         let s = storage();
         parity_tests::test_push_attempt_started_rejected_after_terminal(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_outcome_does_not_overwrite_terminal() {
         let s = storage();
         parity_tests::test_push_outcome_does_not_overwrite_terminal(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_concurrent_claim_race() {
         let s = std::sync::Arc::new(storage());
         parity_tests::test_push_concurrent_claim_race(s).await;
@@ -2303,25 +2607,25 @@ mod tests {
         InMemoryA2aStorage::new().with_push_dispatch_enabled(true)
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_written_for_terminal_status() {
         let s = opted_in_storage();
         parity_tests::test_atomic_marker_written_for_terminal_status(&s, &s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_skipped_for_non_terminal_status() {
         let s = opted_in_storage();
         parity_tests::test_atomic_marker_skipped_for_non_terminal_status(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_skipped_for_artifact_event() {
         let s = opted_in_storage();
         parity_tests::test_atomic_marker_skipped_for_artifact_event(&s, &s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_absent_when_opt_in_off() {
         let s = storage(); // default: push_dispatch_enabled=false
         parity_tests::test_atomic_marker_absent_when_opt_in_off(&s, &s, &s).await;
@@ -2329,162 +2633,92 @@ mod tests {
 
     // Causal-floor eligibility parity.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_config_registered_at_or_after_event_not_eligible() {
         let s = storage();
         parity_tests::test_config_registered_at_or_after_event_not_eligible(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_late_create_config_stamps_advanced_sequence() {
         let s = storage();
         parity_tests::test_late_create_config_stamps_advanced_sequence(&s, &s, &s).await;
     }
 
-    /// — real interleaving race.
-    ///
-    /// Uses the `CasHook` instrumentation to force `create_config` to
-    /// pause AFTER its initial `latest_event_sequence` read and BEFORE
-    /// the re-read/insert. While paused, a concurrent
-    /// `update_task_status_with_events` commits a terminal event that
-    /// advances the floor. When `create_config` resumes, its CAS
-    /// re-read detects the mismatch, the backoff fires, and the next
-    /// attempt stamps the config with the ADVANCED sequence — not the
-    /// stale one. Fan-out for the terminal event then excludes the
-    /// config.
-    ///
-    /// A backend without a CAS retry loop would fail this test:
-    /// create_config would write the stale sequence and the config
-    /// would incorrectly appear in the terminal event's eligible set.
-    #[tokio::test]
-    async fn test_create_config_cas_retries_under_interleaving() {
-        use crate::storage::A2aAtomicStore;
-        use crate::streaming::{ArtifactUpdatePayload, StreamEvent};
-        use turul_a2a_types::TaskState;
-
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn no_commit_lands_while_a_config_is_being_stamped() {
+        use turul_a2a_types::{Task, TaskState, TaskStatus};
         let s = storage();
-        let tenant = "t-race";
-        let task_id = "task-race";
-        let owner = "owner-1";
-
-        // Seed Working, bump latest_event_sequence to 3.
+        let (tenant, task_id) = ("t-floor", "task-floor");
         let task =
-            Task::new(task_id, TaskStatus::new(TaskState::Working)).with_context_id("ctx-race");
-        A2aTaskStorage::create_task(&s, tenant, owner, task.clone())
+            Task::new(task_id, TaskStatus::new(TaskState::Working)).with_context_id("ctx-floor");
+        A2aTaskStorage::create_task(&s, tenant, "owner", task)
             .await
             .expect("seed");
-        for i in 0..3 {
-            let evt = StreamEvent::ArtifactUpdate {
-                artifact_update: ArtifactUpdatePayload {
-                    task_id: task_id.into(),
-                    context_id: "ctx-race".into(),
-                    artifact: serde_json::json!({"id": format!("a-{i}"), "parts": []}),
-                    append: false,
-                    last_chunk: true,
-                },
-            };
-            s.update_task_with_events(tenant, owner, task.clone(), vec![evt])
-                .await
-                .expect("bump");
-        }
 
-        // Install the CAS race hook. create_config will pause after
-        // reading latest_event_sequence (=3) and await `resume`.
-        let hook = s.install_cas_race_hook().await;
-
-        let storage_for_task = s.clone();
-        let create_handle = tokio::spawn(async move {
+        // Holding the configs stops `create_config` between its read and its insert.
+        let configs = s.push_configs.write().await;
+        let scope = turul_rt_core::RuntimeHandle::current().scope();
+        let creator = s.clone();
+        let create = scope.spawn(async move {
             A2aPushNotificationStorage::create_config(
-                &storage_for_task,
+                &creator,
                 tenant,
                 turul_a2a_proto::TaskPushNotificationConfig {
                     tenant: tenant.into(),
-                    id: "cfg-race".into(),
+                    id: "cfg".into(),
                     task_id: task_id.into(),
-                    url: "https://example.invalid/race".into(),
+                    url: "https://example.invalid/floor".into(),
                     token: String::new(),
                     authentication: None,
                 },
             )
             .await
         });
+        tokio::task::yield_now().await;
+        assert!(s.tasks.try_write().is_err(), "a commit has to wait");
 
-        // Wait for create_config to reach the pause point.
-        hook.paused.notified().await;
+        drop(configs);
+        create.await.expect("join").expect("created");
+    }
 
-        // Sanity: create_config has NOT yet inserted — the config map
-        // must still be empty at this moment.
-        {
-            let pc = s.push_configs.read().await;
-            assert!(
-                pc.is_empty(),
-                "create_config must not have written yet; state: {pc:?}"
-            );
-        }
-
-        // Concurrent commit advances latest_event_sequence to 4
-        // (terminal). The hook is cleared so this call itself does
-        // not re-pause.
-        *s.cas_hook.write().await = None;
-        let terminal = StreamEvent::StatusUpdate {
-            status_update: crate::streaming::StatusUpdatePayload {
-                task_id: task_id.into(),
-                context_id: "ctx-race".into(),
-                status: serde_json::to_value(TaskStatus::new(TaskState::Completed)).unwrap(),
-            },
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_config_registration_and_a_commit_that_overlap_both_finish() {
+        use turul_a2a_types::{Task, TaskState, TaskStatus};
+        let s = storage().with_push_dispatch_enabled(true);
+        let task = Task::new("task", TaskStatus::new(TaskState::Working)).with_context_id("ctx");
+        A2aTaskStorage::create_task(&s, "a", "owner", task)
+            .await
+            .expect("seed");
+        let config = turul_a2a_proto::TaskPushNotificationConfig {
+            tenant: "a".into(),
+            id: "cfg".into(),
+            task_id: "task".into(),
+            url: "https://example.invalid/order".into(),
+            token: String::new(),
+            authentication: None,
         };
-        let (_t, seqs) = s
-            .update_task_status_with_events(
-                tenant,
-                task_id,
-                owner,
-                TaskStatus::new(TaskState::Completed),
-                vec![terminal],
-            )
-            .await
-            .expect("terminal commit");
-        let terminal_seq = seqs[0];
-        assert_eq!(terminal_seq, 4);
 
-        // Release create_config. Its re-read will see seq=4 ≠ 3, retry,
-        // and stamp the config with seq=4.
-        hook.resume.notify_waiters();
-        create_handle
-            .await
-            .expect("join")
-            .expect("create_config eventually succeeds after retry");
+        // Holding the tasks queues both: the registration first, then the commit.
+        let held = s.tasks.write().await;
+        let mut create = std::pin::pin!(A2aPushNotificationStorage::create_config(&s, "a", config));
+        let mut commit = std::pin::pin!(s.update_task_status_with_events(
+            "a",
+            "task",
+            "owner",
+            TaskStatus::new(TaskState::Completed),
+            vec![],
+        ));
+        assert!(futures::poll!(create.as_mut()).is_pending());
+        assert!(futures::poll!(commit.as_mut()).is_pending());
+        drop(held);
 
-        // Proof: the created config is NOT eligible for the terminal
-        // event. Strict less-than: 4 < 4 is false.
-        let eligible = A2aPushNotificationStorage::list_configs_eligible_at_event(
-            &s,
-            tenant,
-            task_id,
-            terminal_seq,
-            None,
-            Some(100),
-        )
+        let (created, committed) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(create, commit)
+        })
         .await
-        .expect("list eligible");
-        assert!(
-            eligible.configs.is_empty(),
-            "config written concurrently with the terminal commit MUST NOT be eligible \
-             for that terminal event (CAS retry must have advanced its floor); got {:?}",
-            eligible.configs.iter().map(|c| &c.id).collect::<Vec<_>>()
-        );
-
-        // And the config IS actually stored (registered_after_event_sequence = 4).
-        let cfg = A2aPushNotificationStorage::get_config(&s, tenant, task_id, "cfg-race")
-            .await
-            .expect("get");
-        assert!(cfg.is_some(), "config must exist after CAS retry completed");
-        let pc = s.push_configs.read().await;
-        let stored = pc
-            .get(&(tenant.to_string(), task_id.to_string(), "cfg-race".into()))
-            .expect("stored row");
-        assert_eq!(
-            stored.registered_after_event_sequence, terminal_seq,
-            "CAS retry must have re-stamped with the advanced sequence (4), not the stale one (3)"
-        );
+        .expect("neither waits for the other for ever");
+        created.expect("created");
+        committed.expect("committed");
     }
 }

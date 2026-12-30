@@ -1,21 +1,17 @@
-//! SSE (Server-Sent Events) stream parser for A2A streaming responses.
-//!
-//! Parses the bytes of `reqwest::Response::bytes_stream()` into
-//! `SseEvent` values following the W3C Server-Sent Events event-stream
-//! format: CRLF, LF and CR line endings, multi-line `data:` fields
-//! joined with `\n`, comment lines, and one optional space after the
-//! field colon.
+//! The event streams of A2A streaming responses: raw [`SseEvent`]s and typed [`StreamEvent`]s.
 
 use futures::stream::{Stream, StreamExt};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use turul_a2a_types::{Message, Task};
+use turul_http::Body;
+use turul_sse::{Decoder, EventReader};
 
 use crate::A2aClientError;
 
 /// A boxed event stream. It is `Send` on native targets, so it can be
-/// moved across tokio worker threads. On wasm the fetch body stream is
+/// moved across worker threads. On wasm the fetch body stream is
 /// tied to the JS thread and is not `Send`.
 #[cfg(not(target_arch = "wasm32"))]
 type BoxedStream<T> = Pin<Box<dyn Stream<Item = Result<T, A2aClientError>> + Send>>;
@@ -25,7 +21,7 @@ type BoxedStream<T> = Pin<Box<dyn Stream<Item = Result<T, A2aClientError>>>>;
 /// A parsed SSE event from the server.
 #[derive(Debug, Clone)]
 pub struct SseEvent {
-    /// SSE event ID (from an `id:` line), when the server sent one.
+    /// SSE event ID: the last one the stream carried up to this event, if any.
     pub id: Option<String>,
     /// Parsed JSON data (from the event's `data:` lines).
     pub data: serde_json::Value,
@@ -33,102 +29,30 @@ pub struct SseEvent {
 
 /// Async stream of SSE events from a server response.
 ///
-/// Wraps a `reqwest::Response` byte stream and parses SSE format line-by-line.
+/// Keep-alive comments are skipped. An event whose data is not JSON is an error item, and the stream goes on after it.
+/// A failure of the stream itself is its last item. An event that the end of the stream cuts off is not delivered.
 pub struct SseStream {
     inner: BoxedStream<SseEvent>,
 }
 
 impl SseStream {
-    /// Create an SSE stream from a reqwest response.
-    ///
-    /// The response must have `Content-Type: text/event-stream`.
-    pub(crate) fn from_response(response: reqwest::Response) -> Self {
-        Self {
-            inner: Box::pin(sse_events(response.bytes_stream())),
-        }
-    }
-}
-
-/// Decode a byte stream into SSE events. A body chunk may end anywhere —
-/// inside a line, between the CR and LF of a line ending, or inside a
-/// multi-byte UTF-8 character. An event whose data is not JSON is an
-/// error item; the stream continues after it.
-fn sse_events<S, B>(bytes: S) -> impl Stream<Item = Result<SseEvent, A2aClientError>>
-where
-    S: Stream<Item = Result<B, reqwest::Error>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    futures::stream::unfold(
-        (bytes, SseDecoder::default(), false),
-        |(mut bytes, mut decoder, mut ended)| async move {
+    /// Reads `body`, of which no single event may be larger than `limit` bytes.
+    pub(crate) fn new(body: Body, limit: usize) -> Self {
+        let reader = EventReader::with_decoder(body, Decoder::with_limit(limit));
+        let events = futures::stream::unfold(reader, |mut reader| async move {
             loop {
-                if let Some(block) = decoder.next_block() {
-                    match parse_sse_event(&block) {
-                        Ok(Some(event)) => return Some((Ok(event), (bytes, decoder, ended))),
-                        // Comment-only block (keep-alive) or no data.
-                        Ok(None) => continue,
-                        Err(e) => return Some((Err(e), (bytes, decoder, ended))),
-                    }
-                }
-                if ended {
-                    return None;
-                }
-                match bytes.next().await {
-                    Some(Ok(chunk)) => decoder.push(chunk.as_ref()),
-                    Some(Err(e)) => {
-                        return Some((Err(A2aClientError::Request(e)), (bytes, decoder, ended)));
-                    }
-                    None => {
-                        // An event the server did not terminate with a
-                        // blank line is still delivered.
-                        decoder.finish();
-                        ended = true;
-                    }
-                }
+                let item = match reader.next().await? {
+                    Ok(event) if event.data.is_empty() => continue,
+                    Ok(event) => serde_json::from_str(&event.data)
+                        .map(|data| SseEvent { id: event.id, data })
+                        .map_err(A2aClientError::from),
+                    Err(error) => Err(error.into()),
+                };
+                return Some((item, reader));
             }
-        },
-    )
-}
-
-/// Splits an SSE byte stream into event blocks.
-///
-/// Line endings are normalised to LF as bytes arrive: CRLF, LF and a
-/// lone CR each end a line, and a CRLF split across two chunks still
-/// counts once. Blocks are split on bytes and decoded only when
-/// complete, so a UTF-8 character split across chunks survives.
-#[derive(Default)]
-struct SseDecoder {
-    buf: Vec<u8>,
-    after_cr: bool,
-}
-
-impl SseDecoder {
-    fn push(&mut self, chunk: &[u8]) {
-        for &b in chunk {
-            let after_cr = std::mem::take(&mut self.after_cr);
-            match b {
-                b'\n' if after_cr => {}
-                b'\r' => {
-                    self.buf.push(b'\n');
-                    self.after_cr = true;
-                }
-                _ => self.buf.push(b),
-            }
-        }
-    }
-
-    /// The next complete event block, without its terminating blank line.
-    fn next_block(&mut self) -> Option<String> {
-        let end = self.buf.windows(2).position(|w| w == b"\n\n")?;
-        let block: Vec<u8> = self.buf.drain(..end + 2).take(end).collect();
-        Some(String::from_utf8_lossy(&block).into_owned())
-    }
-
-    /// The byte stream ended: terminate whatever is buffered so
-    /// `next_block` returns it.
-    fn finish(&mut self) {
-        if !self.buf.is_empty() {
-            self.buf.extend_from_slice(b"\n\n");
+        });
+        Self {
+            inner: Box::pin(events),
         }
     }
 }
@@ -138,52 +62,6 @@ impl Stream for SseStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.inner.as_mut().poll_next(cx)
-    }
-}
-
-/// Parse one LF-separated SSE event block into an `SseEvent`.
-///
-/// ```text
-/// id: 7
-/// data: {"statusUpdate":
-/// data:  {"taskId":"task-123", ...}}
-/// ```
-///
-/// Each line is `field: value` (one leading space of the value is
-/// dropped) or a `:` comment; `data` lines are joined with `\n`. A block
-/// without data (a keep-alive comment) is `Ok(None)`; data that is not
-/// JSON is an error.
-fn parse_sse_event(block: &str) -> Result<Option<SseEvent>, A2aClientError> {
-    let mut id = None;
-    let mut data: Option<String> = None;
-
-    for line in block.split('\n') {
-        if line.is_empty() || line.starts_with(':') {
-            continue;
-        }
-        let (field, value) = match line.split_once(':') {
-            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
-            None => (line, ""),
-        };
-        match field {
-            "data" => match &mut data {
-                Some(d) => {
-                    d.push('\n');
-                    d.push_str(value);
-                }
-                None => data = Some(value.to_string()),
-            },
-            "id" => id = Some(value.to_string()),
-            _ => {}
-        }
-    }
-
-    match data {
-        Some(data) if !data.is_empty() => Ok(Some(SseEvent {
-            id,
-            data: serde_json::from_str(&data)?,
-        })),
-        _ => Ok(None),
     }
 }
 
@@ -230,7 +108,7 @@ pub enum StreamEvent {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TypedSseEvent {
-    /// SSE event ID (from an `id:` line), when the server sent one.
+    /// SSE event ID: the last one the stream carried up to this event, if any.
     pub id: Option<String>,
     /// Parsed and typed event data.
     pub event: StreamEvent,
@@ -337,123 +215,65 @@ mod tests {
 
     use serde_json::json;
 
-    // Native callers move streams across tokio worker threads.
+    // Native callers move streams across worker threads.
     static_assertions::assert_impl_all!(SseStream: Send);
     static_assertions::assert_impl_all!(TypedSseStream: Send);
 
-    #[test]
-    fn parse_status_update_event() {
-        let text = "id: task-1:1\ndata: {\"statusUpdate\":{\"taskId\":\"task-1\"}}";
-        let event = parse_sse_event(text).unwrap().unwrap();
-        assert_eq!(event.id.as_deref(), Some("task-1:1"));
-        assert!(event.data.get("statusUpdate").is_some());
-    }
-
-    #[test]
-    fn parse_event_without_id() {
-        let text = "data: {\"task\":{\"id\":\"t-1\"}}";
-        let event = parse_sse_event(text).unwrap().unwrap();
-        assert!(event.id.is_none());
-        assert!(event.data.get("task").is_some());
-    }
-
-    #[test]
-    fn parse_comment_only_returns_none() {
-        assert!(parse_sse_event(": keepalive").unwrap().is_none());
-    }
-
-    #[test]
-    fn parse_empty_returns_none() {
-        assert!(parse_sse_event("").unwrap().is_none());
-    }
-
-    #[test]
-    fn multi_line_data_is_joined_with_newlines() {
-        let text = "data: {\"task\":\ndata: {\"id\":\"t-1\"}}";
-        let event = parse_sse_event(text).unwrap().unwrap();
-        assert_eq!(event.data, json!({"task": {"id": "t-1"}}));
-    }
-
-    #[test]
-    fn only_one_space_after_the_colon_is_dropped_and_no_space_is_fine() {
-        let event = parse_sse_event("data:{\"a\":1}\nid:7").unwrap().unwrap();
-        assert_eq!(event.data, json!({"a": 1}));
-        assert_eq!(event.id.as_deref(), Some("7"));
-        let event = parse_sse_event("data:  \"x\"").unwrap().unwrap();
-        assert_eq!(event.data, json!("x"));
-    }
-
-    #[test]
-    fn invalid_json_data_is_an_error() {
-        let err = parse_sse_event("data: {not json").unwrap_err();
-        assert!(matches!(err, A2aClientError::Json(_)), "got {err:?}");
-    }
-
-    /// Run `chunks` through the byte-stream decoder.
-    async fn decode(chunks: &[&[u8]]) -> Vec<Result<SseEvent, A2aClientError>> {
-        let bytes = futures::stream::iter(
-            chunks
-                .iter()
-                .map(|c| Ok::<_, reqwest::Error>(c.to_vec()))
-                .collect::<Vec<_>>(),
-        );
-        sse_events(bytes).collect().await
+    /// Every item of a stream whose body arrives in `chunks`.
+    fn read(chunks: &[&str]) -> Vec<Result<SseEvent, A2aClientError>> {
+        let (sender, body) = Body::channel(chunks.len(), 4096);
+        futures::executor::block_on(async {
+            for chunk in chunks {
+                sender.send(chunk.to_string().into()).await.unwrap();
+            }
+            drop(sender);
+            SseStream::new(body, 1024).collect().await
+        })
     }
 
     fn data(events: Vec<Result<SseEvent, A2aClientError>>) -> Vec<serde_json::Value> {
         events.into_iter().map(|e| e.unwrap().data).collect()
     }
 
-    #[tokio::test]
-    async fn crlf_line_endings_separate_events() {
-        let events = decode(&[b"data: 1\r\n\r\ndata: 2\r\n\r\n"]).await;
-        assert_eq!(data(events), [json!(1), json!(2)]);
+    #[test]
+    fn events_keep_their_id_and_json_data() {
+        let events = read(&[
+            "id: task-1:1\ndata: {\"task\":\ndata: {\"id\"",
+            ":\"t-1\"}}\n\n",
+        ]);
+        let event = events[0].as_ref().unwrap();
+        assert_eq!(event.id.as_deref(), Some("task-1:1"));
+        assert_eq!(event.data, json!({"task": {"id": "t-1"}}));
     }
 
-    #[tokio::test]
-    async fn crlf_split_across_chunks_counts_once() {
-        let events = decode(&[b"data: 1\r", b"\n\r", b"\ndata: 2\r\n", b"\r\n"]).await;
-        assert_eq!(data(events), [json!(1), json!(2)]);
+    #[test]
+    fn keep_alives_are_skipped() {
+        assert_eq!(
+            data(read(&[":\n\ndata: 1\n\ndata:\n\n: ping\n\n"])),
+            [json!(1)]
+        );
     }
 
-    #[tokio::test]
-    async fn lone_cr_line_endings_separate_events() {
-        let events = decode(&[b"data: 1\r\rdata: 2\r\r"]).await;
-        assert_eq!(data(events), [json!(1), json!(2)]);
-    }
-
-    #[tokio::test]
-    async fn multi_line_data_across_chunks_with_crlf() {
-        let events = decode(&[b"data: {\"a\":\r\nda", b"ta: 1}\r\n\r\n"]).await;
-        assert_eq!(data(events), [json!({"a": 1})]);
-    }
-
-    #[tokio::test]
-    async fn utf8_character_split_across_chunks_survives() {
-        let text = "data: \"caf\u{e9}\"\n\n".as_bytes();
-        let split = text.len() - 4; // inside the two-byte \u{e9}
-        let events = decode(&[&text[..split], &text[split..]]).await;
-        assert_eq!(data(events), [json!("caf\u{e9}")]);
-    }
-
-    #[tokio::test]
-    async fn keep_alive_comments_are_skipped() {
-        let events = decode(&[b":\n\ndata: 1\n\n: ping\n\n"]).await;
-        assert_eq!(data(events), [json!(1)]);
-    }
-
-    #[tokio::test]
-    async fn invalid_json_is_an_error_item_and_the_stream_continues() {
-        let events = decode(&[b"data: nope\n\ndata: 2\n\n"]).await;
-        assert!(matches!(events[0], Err(A2aClientError::Json(_))));
+    #[test]
+    fn invalid_json_is_an_error_item_and_the_stream_continues() {
+        let events = read(&["data: nope\n\ndata: 2\n\n"]);
+        assert!(matches!(events[0], Err(A2aClientError::Decode(_))));
         assert_eq!(events[1].as_ref().unwrap().data, json!(2));
         assert_eq!(events.len(), 2);
     }
 
-    #[tokio::test]
-    async fn unterminated_final_event_is_delivered_at_end_of_stream() {
-        let events = decode(&[b"data: 1\n\ndata: 2"]).await;
-        assert_eq!(data(events), [json!(1), json!(2)]);
+    #[test]
+    fn an_event_cut_off_by_the_end_of_the_stream_is_not_delivered() {
+        assert_eq!(data(read(&["data: 1\n\ndata: 2"])), [json!(1)]);
+    }
+
+    #[test]
+    fn an_event_over_the_limit_is_the_last_item() {
+        let large = format!("data: 1\n\ndata: \"{}\"\n\n", "x".repeat(1024));
+        let events = read(&[&large[..9], &large[9..], "data: 3\n\n"]);
+        assert_eq!(events[0].as_ref().unwrap().data, json!(1));
+        assert!(matches!(events[1], Err(A2aClientError::Stream(_))));
+        assert_eq!(events.len(), 2);
     }
 
     fn typed(data: serde_json::Value) -> Result<TypedSseEvent, A2aClientError> {

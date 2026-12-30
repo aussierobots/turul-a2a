@@ -65,6 +65,11 @@ impl DurableExecutorQueue for SqsDurableExecutorQueue {
     }
 
     async fn enqueue(&self, job: QueuedExecutorJob) -> Result<(), QueueError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(QueueError::Transport(
+                "the SQS queue needs a runtime on the Tokio backend".into(),
+            ));
+        }
         let encoded = serde_json::to_string(&job)?;
         let max = self.max_payload_bytes();
         if encoded.len() > max {
@@ -245,6 +250,7 @@ async fn drive_sqs_record(state: &AppState, record: SqsMessage) -> Result<(), St
         event_broker: state.event_broker.clone(),
         in_flight: state.in_flight.clone(),
         push_dispatcher: state.push_dispatcher.clone(),
+        service: state.service.clone(),
     };
     let scope = match SpawnScope::from_queued_job(&job) {
         Ok(scope) => scope,
@@ -417,12 +423,14 @@ mod handle_http_event_value_tests {
             cancellation_supervisor: s.clone(),
             push_delivery_store: None,
             push_dispatcher: None,
+            service: crate::test_service(),
             durable_executor_queue: None,
         };
-        let router = turul_a2a::router::build_router(state.clone());
+        let server = turul_a2a::A2aHandler::new(state.clone());
         LambdaA2aHandler {
-            router,
+            server,
             state,
+            _scope: crate::test_scope(),
             path_prefix: None,
         }
     }
@@ -460,7 +468,7 @@ mod handle_http_event_value_tests {
         })
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handle_http_event_value_agent_card_returns_text_json() {
         let handler = build_handler();
         let event = apigw_v2_agent_card_get();
@@ -478,7 +486,7 @@ mod handle_http_event_value_tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handle_http_event_value_a2a_json_response_is_text() {
         let handler = build_handler();
         let mut event = apigw_v2_get("/tasks");
@@ -499,7 +507,7 @@ mod handle_http_event_value_tests {
         ));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn handle_http_event_value_rejects_unknown_shape() {
         let handler = build_handler();
         let event = serde_json::json!({"not": "an HTTP event"});

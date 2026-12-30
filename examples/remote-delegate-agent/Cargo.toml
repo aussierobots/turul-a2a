@@ -6,12 +6,16 @@ publish = false
 description = "Server-side delegating A2A agent: an AgentExecutor that owns an A2aClient and forwards inbound messages to a configured remote A2A agent."
 
 [dependencies]
+turul-rt = { workspace = true, features = ["native"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = { workspace = true }
+turul-http = { workspace = true, features = ["hyper", "tls"] }
 turul-a2a = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 turul-a2a-client = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
@@ -19,6 +23,7 @@ serde_json = { workspace = true }
 dotenvy = { workspace = true }
 
 [dev-dependencies]
+turul-rt-tokio = { workspace = true }
 reqwest = { workspace = true }
 wiremock = { workspace = true }
 serde_json = { workspace = true }

@@ -4,34 +4,54 @@
 //! failure paths. Complements `auth_tests.rs` by asserting on the
 //! fixed wire shape end-to-end.
 
+mod common;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::Router;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::util::ServiceExt;
+use turul_a2a::A2aHandler;
+use turul_a2a::error::A2aError;
+use turul_a2a::executor::{AgentExecutor, ExecutionContext};
+use turul_a2a::server::A2aServer;
+use turul_a2a_types::{Message, Task};
+use turul_http::Body;
 
-use turul_a2a::middleware::{
-    A2aMiddleware, AuthFailureKind, AuthLayer, MiddlewareError, MiddlewareStack, RequestContext,
-};
+use turul_a2a::middleware::{A2aMiddleware, AuthFailureKind, MiddlewareError, RequestContext};
 
 async fn drain_body(
     resp: http::Response<Body>,
 ) -> (http::StatusCode, http::HeaderMap, serde_json::Value) {
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::json!({}));
     (status, headers, body)
 }
 
-/// Build a router with a single middleware that always fails with the
-/// given kind/variant. Auth layer is wired as in real server builds.
+struct Unreached;
+
+#[async_trait]
+impl AgentExecutor for Unreached {
+    async fn execute(
+        &self,
+        _task: &mut Task,
+        _message: &Message,
+        _ctx: &ExecutionContext,
+    ) -> Result<(), A2aError> {
+        unreachable!("authentication refuses every request here")
+    }
+
+    fn agent_card(&self) -> turul_a2a_proto::AgentCard {
+        turul_a2a_proto::AgentCard::default()
+    }
+}
+
+/// A server whose only middleware always fails with the given kind.
 fn router_with_failing_middleware(
     err_fn: Arc<dyn Fn() -> MiddlewareError + Send + Sync>,
-) -> Router {
+) -> A2aHandler {
     struct FailFixed {
         err_fn: Arc<dyn Fn() -> MiddlewareError + Send + Sync>,
     }
@@ -42,26 +62,24 @@ fn router_with_failing_middleware(
         }
     }
 
-    let stack = Arc::new(MiddlewareStack::new(vec![Arc::new(FailFixed { err_fn })]));
-    let layer = AuthLayer::new(stack);
-
-    // Inner service returns 200 on any path that auth allows through —
-    // under these tests, auth always fails so the inner service is
-    // irrelevant. Still must be a Router to satisfy AuthLayer.
-    let inner: Router = Router::new()
-        .route("/message:send", axum::routing::post(|| async { "ok" }))
-        .route("/whatever", axum::routing::get(|| async { "ok" }));
-
-    inner.layer(layer)
+    A2aServer::builder()
+        .executor(Unreached)
+        .middleware(Arc::new(FailFixed { err_fn }))
+        .build()
+        .unwrap()
+        .handler()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bearer_invalid_token_emits_kind_body_and_rfc6750_challenge() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::HttpChallenge(AuthFailureKind::InvalidToken)
     }));
 
-    let req = Request::post("/message:send").body(Body::empty()).unwrap();
+    let req = Request::post("/message:send")
+        .header("a2a-version", "1.0")
+        .body(Body::empty())
+        .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let (status, headers, body) = drain_body(resp).await;
 
@@ -82,13 +100,16 @@ async fn bearer_invalid_token_emits_kind_body_and_rfc6750_challenge() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bearer_missing_credential_emits_bare_challenge() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::HttpChallenge(AuthFailureKind::MissingCredential)
     }));
 
-    let req = Request::post("/message:send").body(Body::empty()).unwrap();
+    let req = Request::post("/message:send")
+        .header("a2a-version", "1.0")
+        .body(Body::empty())
+        .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let (status, headers, body) = drain_body(resp).await;
 
@@ -104,13 +125,16 @@ async fn bearer_missing_credential_emits_bare_challenge() {
     assert_eq!(www, "Bearer realm=\"a2a\"");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn api_key_invalid_emits_body_only_no_challenge() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::Unauthenticated(AuthFailureKind::InvalidApiKey)
     }));
 
-    let req = Request::post("/message:send").body(Body::empty()).unwrap();
+    let req = Request::post("/message:send")
+        .header("a2a-version", "1.0")
+        .body(Body::empty())
+        .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let (status, headers, body) = drain_body(resp).await;
 
@@ -122,13 +146,16 @@ async fn api_key_invalid_emits_body_only_no_challenge() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn api_key_missing_credential_emits_body_only() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::Unauthenticated(AuthFailureKind::MissingCredential)
     }));
 
-    let req = Request::post("/message:send").body(Body::empty()).unwrap();
+    let req = Request::post("/message:send")
+        .header("a2a-version", "1.0")
+        .body(Body::empty())
+        .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let (status, headers, body) = drain_body(resp).await;
 
@@ -140,13 +167,16 @@ async fn api_key_missing_credential_emits_body_only() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn empty_principal_via_unauthenticated_body_only() {
     let router = router_with_failing_middleware(Arc::new(|| {
         MiddlewareError::Unauthenticated(AuthFailureKind::EmptyPrincipal)
     }));
 
-    let req = Request::post("/message:send").body(Body::empty()).unwrap();
+    let req = Request::post("/message:send")
+        .header("a2a-version", "1.0")
+        .body(Body::empty())
+        .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let (status, headers, body) = drain_body(resp).await;
 
@@ -155,7 +185,7 @@ async fn empty_principal_via_unauthenticated_body_only() {
     assert!(headers.get(http::header::WWW_AUTHENTICATE).is_none());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn charset_safety_no_quote_or_backslash_in_www_authenticate() {
     // RFC 6750 §3 restricts error_description charset.
     // Since we emit error= from a closed enum and omit error_description,
@@ -171,7 +201,10 @@ async fn charset_safety_no_quote_or_backslash_in_www_authenticate() {
     for kind in kinds {
         let router =
             router_with_failing_middleware(Arc::new(move || MiddlewareError::HttpChallenge(kind)));
-        let req = Request::post("/message:send").body(Body::empty()).unwrap();
+        let req = Request::post("/message:send")
+            .header("a2a-version", "1.0")
+            .body(Body::empty())
+            .unwrap();
         let resp = router.oneshot(req).await.unwrap();
         let (status, headers, body) = drain_body(resp).await;
         assert_auth_body(&body, kind.reason());

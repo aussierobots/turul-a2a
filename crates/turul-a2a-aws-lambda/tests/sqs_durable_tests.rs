@@ -92,6 +92,7 @@ fn state_with_executor(executor: Arc<dyn AgentExecutor>) -> (AppState, Arc<InMem
         cancellation_supervisor: s.clone(),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: service(),
         durable_executor_queue: None,
     };
     (state, s)
@@ -254,7 +255,7 @@ fn classify_event_dynamodb_stream_shape_is_unknown_not_sqs() {
 // drive_sqs_batch — terminal task is no-op success
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_terminal_task_is_idempotent_noop() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, storage) = state_with_executor(executor);
@@ -298,7 +299,7 @@ async fn sqs_terminal_task_is_idempotent_noop() {
 // drive_sqs_batch — cancel marker → CANCELED committed, executor never runs
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_cancel_marker_commits_canceled_without_executor() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, storage) = state_with_executor(executor);
@@ -359,7 +360,7 @@ async fn sqs_cancel_marker_commits_canceled_without_executor() {
 // drive_sqs_batch — non-terminal + no cancel → executor runs
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_non_terminal_no_cancel_runs_executor_to_completion() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, storage) = state_with_executor(executor);
@@ -389,7 +390,7 @@ async fn sqs_non_terminal_no_cancel_runs_executor_to_completion() {
 // drive_sqs_batch — unknown envelope version is a batch-item failure
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_unknown_envelope_version_reports_batch_item_failure() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, storage) = state_with_executor(executor);
@@ -429,7 +430,7 @@ async fn sqs_unknown_envelope_version_reports_batch_item_failure() {
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_same_record_twice_runs_the_executor_once() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, storage) = state_with_executor(executor);
@@ -478,7 +479,7 @@ impl AgentExecutor for ClaimsSpyExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_path_delivers_envelope_claims_to_executor() {
     let executor = Arc::new(ClaimsSpyExecutor {
         seen: std::sync::Mutex::new(None),
@@ -500,7 +501,7 @@ async fn sqs_path_delivers_envelope_claims_to_executor() {
     assert_eq!(*executor.seen.lock().unwrap(), Some(claims));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_task_not_found_is_a_batch_item_failure() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, _storage) = state_with_executor(executor);
@@ -510,7 +511,7 @@ async fn sqs_task_not_found_is_a_batch_item_failure() {
     assert_eq!(invocations.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_mixed_batch_reports_only_the_poison_record() {
     let (executor, invocations) = SpyExecutor::new();
     let (state, storage) = state_with_executor(executor);
@@ -555,7 +556,7 @@ impl AgentExecutor for FailingExecutor {
 /// An executor error is committed as the task's FAILED terminal and
 /// the record is acknowledged: a redelivery would only find the task
 /// terminal and do nothing.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_executor_error_fails_the_task_and_acknowledges_the_record() {
     let (state, storage) = state_with_executor(Arc::new(FailingExecutor));
     let owner = "alice";
@@ -637,7 +638,7 @@ impl turul_a2a::storage::A2aAtomicStore for CompletedWinsRaceStore {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_cancel_losing_to_a_concurrent_terminal_is_success() {
     let (executor, invocations) = SpyExecutor::new();
     let (mut state, storage) = state_with_executor(executor);
@@ -694,7 +695,7 @@ impl AgentExecutor for RendezvousExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_concurrent_duplicate_commits_one_terminal_and_both_succeed() {
     let executor = Arc::new(RendezvousExecutor {
         barrier: tokio::sync::Barrier::new(2),
@@ -785,7 +786,7 @@ impl AgentExecutor for InputsSpy {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn sqs_job_delivers_request_inputs_to_executor() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (state, storage) = state_with_executor(Arc::new(InputsSpy { seen: seen.clone() }));
@@ -808,4 +809,11 @@ async fn sqs_job_delivers_request_inputs_to_executor() {
             vec!["https://example.test/ext/a".to_string()],
         )]
     );
+}
+
+/// A service whose scope stays open for the life of the test process.
+fn service() -> turul_a2a::server::Service {
+    let (scope, service) = turul_a2a::server::Service::on(turul_rt_core::RuntimeHandle::current());
+    std::mem::forget(scope);
+    service
 }

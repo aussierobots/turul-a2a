@@ -17,6 +17,7 @@
 //! `examples/auth-agent` instead — it installs real middleware.
 
 use std::collections::HashMap;
+use turul_rt::net::Net;
 
 use turul_a2a::A2aServer;
 use turul_a2a::card_builder::{AgentCardBuilder, AgentSkillBuilder};
@@ -104,17 +105,16 @@ impl AgentExecutor for SkillSecurityExecutor {
 }
 
 fn server() -> Result<A2aServer, A2aError> {
-    A2aServer::builder()
-        .executor(SkillSecurityExecutor)
-        .bind(([0, 0, 0, 0], 3006))
-        .build()
+    A2aServer::builder().executor(SkillSecurityExecutor).build()
 }
 
-#[tokio::main]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let server = server()?;
+    let listener = Net::current()?.bind(([0, 0, 0, 0], 3006).into()).await?;
+    let mut server = server.serve(listener)?;
 
     println!("Skill-Security Agent listening on http://0.0.0.0:3006");
     println!("Agent card: http://localhost:3006/.well-known/agent-card.json");
@@ -132,35 +132,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"hello\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 /// In-process tests: the same server `main` runs, driven through its
 /// router without binding a socket.
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use axum::http::Request;
-    use http_body_util::BodyExt;
     use serde_json::{Value, json};
-    use tower::ServiceExt;
+    use turul_http::{Body, Handler as _, Request};
 
     async fn call(req: Request<Body>) -> (u16, Value) {
-        let resp = super::server()
-            .unwrap()
-            .into_router()
-            .oneshot(req)
-            .await
-            .unwrap();
+        // What the host of a request lends the handler.
+        let scope = turul_rt_core::RuntimeHandle::current().scope();
+        let cx = turul_http::RequestContext::new(
+            turul_http::RequestId(1),
+            scope.handle(),
+            Default::default(),
+            None,
+            None,
+        );
+        let server = super::server().unwrap();
+        let resp = server.handler().handle(req, cx).await;
         let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
     /// Only `secure-summary` advertises a skill-level requirement, and it
     /// names the agent-level `bearer` scheme.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn card_advertises_bearer_requirement_on_secure_summary_only() {
         let (status, card) = call(
             Request::get("/.well-known/agent-card.json")
@@ -187,7 +188,7 @@ mod tests {
 
     /// Declaration-only: with no auth middleware, a request carrying no
     /// credentials still runs.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_native::Runtime)]
     async fn requests_succeed_without_credentials() {
         let body = json!({
             "message": {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}

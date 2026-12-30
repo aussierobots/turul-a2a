@@ -15,19 +15,20 @@
 //! The SQS dequeue contract (cancel marker, races, duplicates, batch
 //! failures) is tested in the Lambda crate, `tests/sqs_durable_tests.rs`.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::util::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::durable_executor::{DurableExecutorQueue, QueueError, QueuedExecutorJob};
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::server::RuntimeConfig;
 use turul_a2a::server::in_flight::InFlightRegistry;
 use turul_a2a::storage::{A2aAtomicStore, A2aStorageError, InMemoryA2aStorage};
@@ -190,6 +191,7 @@ fn base_state(executor: Arc<dyn AgentExecutor>) -> AppState {
         cancellation_supervisor: s,
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -204,10 +206,13 @@ fn state_with_queue(
     state
 }
 
-async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_json::Value) {
+async fn json_response(
+    router: turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> (u16, serde_json::Value) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&body).unwrap_or(serde_json::json!({})),
@@ -313,7 +318,7 @@ fn queued_executor_job_wire_shape_is_stable() {
 // Oversize payload must not create a task
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn oversize_payload_rejected_before_task_creation() {
     // max_bytes = 100 — any realistic payload (which includes three
     // UUIDs + field names + JSON overhead) will exceed this.
@@ -321,7 +326,7 @@ async fn oversize_payload_rejected_before_task_creation() {
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
     let state = state_with_queue(executor, queue);
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
@@ -358,12 +363,12 @@ async fn oversize_payload_rejected_before_task_creation() {
 // Enqueue success → task is Working, executor not invoked locally
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn successful_enqueue_returns_working_without_executor_spawn() {
     let (queue, captured) = FakeQueue::new(256 * 1024);
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
     let state = state_with_queue(executor, queue);
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
@@ -392,14 +397,14 @@ async fn successful_enqueue_returns_working_without_executor_spawn() {
 // Enqueue-failure compensation → task FAILED with reason message
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn enqueue_failure_compensates_to_failed_with_reason() {
     let queue = FakeQueue::failing();
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
     let state = state_with_queue(executor, queue);
     let task_storage = state.task_storage.clone();
     let in_flight = state.in_flight.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
@@ -453,14 +458,16 @@ async fn enqueue_failure_compensates_to_failed_with_reason() {
 // Create-persist failure → typed error, nothing enqueued
 // ---------------------------------------------------------------------------
 
-/// Atomic store whose task creation always fails; every other write
-/// goes to the wrapped in-memory store.
-struct CreateFailingStore {
+/// Atomic store whose task creation either fails, or succeeds and then
+/// takes `slow` to say so. Every other write goes to the wrapped
+/// in-memory store.
+struct CreateStore {
     inner: Arc<InMemoryA2aStorage>,
+    slow: Option<std::time::Duration>,
 }
 
 #[async_trait]
-impl A2aAtomicStore for CreateFailingStore {
+impl A2aAtomicStore for CreateStore {
     fn backend_name(&self) -> &'static str {
         "create-failing"
     }
@@ -471,14 +478,22 @@ impl A2aAtomicStore for CreateFailingStore {
 
     async fn create_task_with_events(
         &self,
-        _tenant: &str,
-        _owner: &str,
-        _task: Task,
-        _events: Vec<turul_a2a::streaming::StreamEvent>,
+        tenant: &str,
+        owner: &str,
+        task: Task,
+        events: Vec<turul_a2a::streaming::StreamEvent>,
     ) -> Result<(Task, Vec<u64>), A2aStorageError> {
-        Err(A2aStorageError::DatabaseError(
-            "simulated persist failure".into(),
-        ))
+        let Some(slow) = self.slow else {
+            return Err(A2aStorageError::DatabaseError(
+                "simulated persist failure".into(),
+            ));
+        };
+        let created = self
+            .inner
+            .create_task_with_events(tenant, owner, task, events)
+            .await;
+        tokio::time::sleep(slow).await;
+        created
     }
 
     async fn update_task_status_with_events(
@@ -510,17 +525,20 @@ impl A2aAtomicStore for CreateFailingStore {
 /// The task is persisted before the job is enqueued and before the
 /// accepting response: when the persist fails, the send returns the
 /// typed storage error, nothing is enqueued, and no task exists.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_persist_failure_returns_error_and_enqueues_nothing() {
     let (queue, captured) = FakeQueue::new(256 * 1024);
     let (executor, invocations, _claims) = ClaimsObservingExecutor::new();
     let mut state = state_with_queue(executor, queue);
     let s = storage_with_push_dispatch();
     state.task_storage = s.clone();
-    state.atomic_store = Arc::new(CreateFailingStore { inner: s.clone() });
+    state.atomic_store = Arc::new(CreateStore {
+        inner: s.clone(),
+        slow: None,
+    });
     let task_storage = state.task_storage.clone();
     let in_flight = state.in_flight.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
@@ -546,6 +564,38 @@ async fn create_persist_failure_returns_error_and_enqueues_nothing() {
     assert!(page.tasks.is_empty(), "no task was persisted");
     assert_eq!(invocations.load(Ordering::SeqCst), 0);
     assert_eq!(in_flight.len(), 0, "no executor was registered");
+}
+
+/// A host drops the handler's future when its client goes away. A send
+/// that has begun writing still finishes: here, its job is queued.
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime, start_paused)]
+async fn a_send_dropped_after_its_first_write_is_still_queued() {
+    let (queue, captured) = FakeQueue::new(256 * 1024);
+    let (executor, _invocations, _claims) = ClaimsObservingExecutor::new();
+    let mut state = state_with_queue(executor, queue);
+    let s = storage_with_push_dispatch();
+    state.task_storage = s.clone();
+    state.atomic_store = Arc::new(CreateStore {
+        inner: s.clone(),
+        slow: Some(std::time::Duration::from_secs(5)),
+    });
+    let router = turul_a2a::A2aHandler::new(state);
+
+    let req = Request::post("/message:send")
+        .header("content-type", "application/json")
+        .header("a2a-version", "1.0")
+        .body(Body::from(send_body(true)))
+        .unwrap();
+    let gone = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        json_response(router.clone(), req),
+    )
+    .await;
+    assert!(gone.is_err(), "the write is still in progress");
+    assert!(captured.lock().await.is_empty());
+
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert_eq!(captured.lock().await.len(), 1, "the job was queued");
 }
 
 // ---------------------------------------------------------------------------
@@ -581,12 +631,12 @@ impl AgentExecutor for RefusingExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn validation_refusal_creates_no_task_and_enqueues_nothing() {
     let (queue, captured) = FakeQueue::new(256 * 1024);
     let state = state_with_queue(Arc::new(RefusingExecutor), queue);
     let task_storage = state.task_storage.clone();
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
 
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
@@ -616,7 +666,7 @@ async fn validation_refusal_creates_no_task_and_enqueues_nothing() {
 // Claims plumbing — executor sees Some(claims) on blocking send
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_delivers_claims_to_executor() {
     // Use `core_send_message` directly so we can pass claims explicitly
     // (the HTTP path would require a live auth middleware + JWT, which
@@ -649,7 +699,7 @@ async fn blocking_send_delivers_claims_to_executor() {
 // Pending-dispatch marker skipped without push configs
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn pending_dispatch_skipped_when_no_push_configs() {
     let s = Arc::new(InMemoryA2aStorage::new().with_push_dispatch_enabled(true));
     let state = AppState {
@@ -665,9 +715,10 @@ async fn pending_dispatch_skipped_when_no_push_configs() {
         cancellation_supervisor: s.clone(),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -757,7 +808,7 @@ impl AgentExecutor for EchoingExecutor {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn durable_path_preserves_text_task_id_and_context_id_across_enqueue_dequeue() {
     // Distinctive probe text — if a regression drops the text somewhere
     // between HTTP enqueue and executor, this specific string goes
@@ -795,7 +846,7 @@ async fn durable_path_preserves_text_task_id_and_context_id_across_enqueue_deque
     )
     .await
     .expect("send");
-    let response_json = response.0;
+    let response_json = response;
     let task_id_from_http = response_json
         .pointer("/task/id")
         .and_then(|v| v.as_str())
@@ -845,6 +896,7 @@ async fn durable_path_preserves_text_task_id_and_context_id_across_enqueue_deque
         event_broker: state.event_broker.clone(),
         in_flight: state.in_flight.clone(),
         push_dispatcher: state.push_dispatcher.clone(),
+        service: common::service(),
     };
     let scope = SpawnScope::from_queued_job(&job).expect("message round-trips");
     run_queued_executor_job(deps, scope).await;

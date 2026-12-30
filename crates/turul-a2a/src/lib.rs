@@ -11,8 +11,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! turul-a2a = "0.2"
-//! turul-a2a-proto = "0.2"
+//! turul-a2a = "0.3"
+//! turul-a2a-proto = "0.3"
 //! async-trait = "0.1"
 //! tokio = { version = "1", features = ["full"] }
 //! ```
@@ -43,8 +43,10 @@
 //!     }
 //! }
 //!
-//! # async fn run() -> Result<(), A2aError> {
-//! A2aServer::builder().executor(Echo).bind(([0, 0, 0, 0], 3000)).build()?.run().await
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let listener = turul_rt::net::Net::current()?.bind(([0, 0, 0, 0], 3000).into()).await?;
+//! let mut server = A2aServer::builder().executor(Echo).build()?.serve(listener)?;
+//! Err(server.failed().await.into())
 //! # }
 //! ```
 //!
@@ -90,8 +92,10 @@ pub mod event_sink;
 pub mod executor;
 #[cfg(feature = "grpc")]
 pub mod grpc;
+mod http;
 pub mod jsonrpc;
 pub mod middleware;
+mod operation;
 pub mod prelude;
 #[doc(hidden)]
 pub mod profile_dispatch;
@@ -114,4 +118,6 @@ pub mod server;
 pub mod storage;
 pub mod streaming;
 
-pub use server::{A2aServer, BoundA2aServer};
+pub use http::A2aHandler;
+pub use operation::Operation;
+pub use server::{A2aServer, RunningA2aServer};

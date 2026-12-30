@@ -26,6 +26,8 @@
 //! knobs are shrunk to milliseconds so wall-clock assertions stay
 //! under a second.
 
+mod common;
+
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -89,6 +91,7 @@ fn fast_worker(store: Arc<InMemoryA2aStorage>, max_attempts: u32) -> PushDeliver
         test_config(max_attempts, |_| {}),
         None,
         format!("instance-{}", uuid::Uuid::now_v7()),
+        common::push_transport(),
     )
 }
 
@@ -131,7 +134,7 @@ fn sentinel_target(base_url: &str) -> PushTarget {
 // Happy path: single POST arrives, claim ends Succeeded.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn happy_path_single_post_succeeds() {
     let server = MockServer::start().await;
     // Exact header values: a matcher mismatch means no 200 and the
@@ -177,7 +180,7 @@ async fn happy_path_single_post_succeeds() {
 // Retry on 5xx: 503 twice then 200, exactly 3 POSTs, Succeeded.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn retry_on_5xx_then_success() {
     let server = MockServer::start().await;
     // wiremock-rs evaluates mocks by priority (lower number wins) and
@@ -228,7 +231,7 @@ async fn retry_on_5xx_then_success() {
 // No retry on 4xx (non-408/429): exactly 1 POST, GaveUp.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_retry_on_4xx() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -270,7 +273,7 @@ async fn no_retry_on_4xx() {
 // Giveup after max_attempts on sustained 500s.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn giveup_after_max_attempts_on_sustained_5xx() {
     let server = MockServer::start().await;
     let max_attempts: u32 = 3;
@@ -375,7 +378,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for TraceCapture {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn secret_sentinel_never_leaks_on_giveup() {
     use tracing_subscriber::layer::SubscriberExt;
 
@@ -502,8 +505,8 @@ impl PushDnsResolver for PinResolver {
     }
 }
 
-#[tokio::test]
-async fn reqwest_connects_to_validated_ip_not_system_dns() {
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+async fn a_delivery_connects_to_the_validated_address_not_system_dns() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/webhook"))
@@ -771,7 +774,7 @@ impl A2aPushDeliveryStore for FailingTerminalStore {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn terminal_persist_failure_becomes_transient_not_succeeded() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -803,7 +806,13 @@ async fn terminal_persist_failure_becomes_transient_not_succeeded() {
     cfg.claim_expiry = Duration::from_secs(60);
     cfg.max_payload_bytes = 64 * 1024;
     cfg.allow_insecure_urls = true;
-    let worker = PushDeliveryWorker::new(store, cfg, None, "instance-fail".into());
+    let worker = PushDeliveryWorker::new(
+        store,
+        cfg,
+        None,
+        "instance-fail".into(),
+        common::push_transport(),
+    );
 
     let target = sentinel_target(&server.uri());
 
@@ -846,7 +855,7 @@ async fn terminal_persist_failure_becomes_transient_not_succeeded() {
 // deduplication per the at-least-once contract.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn reclaim_sweep_redispatches_after_persistent_terminal_failure() {
     use turul_a2a::push::dispatcher::PushDispatcher;
 
@@ -895,12 +904,17 @@ async fn reclaim_sweep_redispatches_after_persistent_terminal_failure() {
         cfg,
         None,
         "instance-A".into(),
+        common::push_transport(),
     ));
 
     let push_storage: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> = inner.clone();
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
-    let dispatcher =
-        PushDispatcher::new(worker.clone(), push_storage.clone(), task_storage.clone());
+    let dispatcher = PushDispatcher::new(
+        worker.clone(),
+        push_storage.clone(),
+        task_storage.clone(),
+        common::service(),
+    );
 
     // Seed a task in storage so the redispatch path's get_task
     // succeeds. Use the owner-scoped atomic store since that's what
@@ -1011,7 +1025,7 @@ async fn reclaim_sweep_redispatches_after_persistent_terminal_failure() {
     drop(server);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn terminal_persist_recovers_after_transient_blip() {
     // Two initial failures, third attempt succeeds: the bounded
     // retry inside persist_terminal must absorb the blip and return
@@ -1044,7 +1058,13 @@ async fn terminal_persist_recovers_after_transient_blip() {
     cfg.claim_expiry = Duration::from_secs(60);
     cfg.max_payload_bytes = 64 * 1024;
     cfg.allow_insecure_urls = true;
-    let worker = PushDeliveryWorker::new(store, cfg, None, "instance-blip".into());
+    let worker = PushDeliveryWorker::new(
+        store,
+        cfg,
+        None,
+        "instance-blip".into(),
+        common::push_transport(),
+    );
     let target = sentinel_target(&server.uri());
 
     let report = worker.deliver(&target, b"{}").await;
@@ -1058,7 +1078,7 @@ async fn terminal_persist_recovers_after_transient_blip() {
     drop(server);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stale_claim_on_terminal_write_becomes_claim_lost() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1092,7 +1112,13 @@ async fn stale_claim_on_terminal_write_becomes_claim_lost() {
     cfg.claim_expiry = Duration::from_secs(60);
     cfg.max_payload_bytes = 64 * 1024;
     cfg.allow_insecure_urls = true;
-    let worker = PushDeliveryWorker::new(store, cfg, None, "instance-stale".into());
+    let worker = PushDeliveryWorker::new(
+        store,
+        cfg,
+        None,
+        "instance-stale".into(),
+        common::push_transport(),
+    );
     let target = sentinel_target(&server.uri());
 
     let report = worker.deliver(&target, b"{}").await;
@@ -1123,7 +1149,7 @@ async fn stale_claim_on_terminal_write_becomes_claim_lost() {
 // empty.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unauthenticated_config_sends_no_authorization_header() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1313,7 +1339,7 @@ impl turul_a2a::storage::A2aPushNotificationStorage for FailingPushStorage {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn redispatch_read_error_leaves_row_reclaimable() {
     use turul_a2a::push::dispatcher::PushDispatcher;
 
@@ -1350,12 +1376,14 @@ async fn redispatch_read_error_leaves_row_reclaimable() {
         cfg,
         None,
         "instance-rd".into(),
+        common::push_transport(),
     ));
 
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
     let push_storage_trait: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> =
         push_storage.clone();
-    let dispatcher = PushDispatcher::new(worker, push_storage_trait, task_storage);
+    let dispatcher =
+        PushDispatcher::new(worker, push_storage_trait, task_storage, common::service());
 
     // Seed task + config.
     let tenant = "tenant-rd";
@@ -1450,7 +1478,7 @@ async fn redispatch_read_error_leaves_row_reclaimable() {
     drop(server);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn pending_dispatch_marker_recovers_persistent_list_configs_outage() {
     use turul_a2a::push::dispatcher::PushDispatcher;
 
@@ -1493,12 +1521,14 @@ async fn pending_dispatch_marker_recovers_persistent_list_configs_outage() {
         cfg,
         None,
         "instance-pd".into(),
+        common::push_transport(),
     ));
 
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
     let push_storage_trait: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> =
         push_storage.clone();
-    let dispatcher = PushDispatcher::new(worker, push_storage_trait, task_storage);
+    let dispatcher =
+        PushDispatcher::new(worker, push_storage_trait, task_storage, common::service());
 
     let tenant = "tenant-pd";
     let task_id = "task-pd-1";
@@ -1603,7 +1633,7 @@ async fn pending_dispatch_marker_recovers_persistent_list_configs_outage() {
     drop(server);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn initial_dispatch_retries_list_configs_on_transient_failure() {
     use turul_a2a::push::dispatcher::PushDispatcher;
 
@@ -1638,12 +1668,14 @@ async fn initial_dispatch_retries_list_configs_on_transient_failure() {
         cfg,
         None,
         "instance-ld".into(),
+        common::push_transport(),
     ));
 
     let task_storage: Arc<dyn turul_a2a::storage::A2aTaskStorage> = inner.clone();
     let push_storage_trait: Arc<dyn turul_a2a::storage::A2aPushNotificationStorage> =
         push_storage.clone();
-    let dispatcher = PushDispatcher::new(worker, push_storage_trait, task_storage);
+    let dispatcher =
+        PushDispatcher::new(worker, push_storage_trait, task_storage, common::service());
 
     let tenant = "tenant-ld";
     let task_id = "task-ld-1";
@@ -1705,7 +1737,7 @@ async fn initial_dispatch_retries_list_configs_on_transient_failure() {
 // verbatim for any IANA or custom scheme.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn basic_and_custom_auth_schemes_are_sent_verbatim() {
     for (scheme, credentials) in [("Basic", "dXNlcjpwYXNz"), ("ApiKey", "k-123")] {
         let server = MockServer::start().await;
@@ -1736,7 +1768,7 @@ async fn basic_and_custom_auth_schemes_are_sent_verbatim() {
 // 429 is retried.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn retry_on_429_then_success() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1822,8 +1854,14 @@ fn live_worker_with_cache(
         }
     });
     Arc::new(
-        PushDeliveryWorker::new(store.clone(), cfg, None, "instance-live".into())
-            .with_target_lookup(DeliveryTargetLookup::new(store.clone(), store.clone())),
+        PushDeliveryWorker::new(
+            store.clone(),
+            cfg,
+            None,
+            "instance-live".into(),
+            common::push_transport(),
+        )
+        .with_target_lookup(DeliveryTargetLookup::new(store.clone(), store.clone())),
     )
 }
 
@@ -1886,7 +1924,7 @@ where
     (report, request_count(&server).await)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn config_deleted_mid_retry_abandons_without_another_post() {
     let (report, posts) = deliver_and_delete_after_first_post(|store, cfg| async move {
         store
@@ -1902,7 +1940,7 @@ async fn config_deleted_mid_retry_abandons_without_another_post() {
     assert_eq!(posts, 1, "no POST after the config was deleted");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn task_deleted_mid_retry_abandons_without_another_post() {
     let (report, posts) = deliver_and_delete_after_first_post(|store, cfg| async move {
         use turul_a2a::storage::A2aTaskStorage;
@@ -1927,7 +1965,7 @@ async fn task_deleted_mid_retry_abandons_without_another_post() {
 /// task's cached configs — what a deletion through this server does —
 /// makes the following attempt re-read, find the config gone and
 /// abandon.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cached_config_is_trusted_until_invalidated() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1979,7 +2017,7 @@ async fn cached_config_is_trusted_until_invalidated() {
 // Cross-instance coordination.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn two_instances_sharing_storage_post_exactly_once() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -2013,7 +2051,7 @@ async fn two_instances_sharing_storage_post_exactly_once() {
 /// an outcome. Once its claim expires, instance B re-claims and resumes
 /// the cluster-wide budget: with `max_attempts = 3` it makes exactly
 /// two more POSTs and records the giveup with all three counted.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn expired_claim_is_resumed_by_another_instance_within_the_budget() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -2084,7 +2122,7 @@ async fn expired_claim_is_resumed_by_another_instance_within_the_budget() {
 // its retention ends; the storage cleanup entry point then removes it.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn failed_delivery_is_removed_by_cleanup_once_retention_ends() {
     use turul_a2a::storage::A2aEventStore;
 
@@ -2103,12 +2141,14 @@ async fn failed_delivery_is_removed_by_cleanup_once_retention_ends() {
         }),
         None,
         "instance-kept".into(),
+        common::push_transport(),
     );
     let expiring = PushDeliveryWorker::new(
         store.clone(),
         test_config(3, |c| c.failed_delivery_retention = Duration::ZERO),
         None,
         "instance-expiring".into(),
+        common::push_transport(),
     );
     let kept_target = sentinel_target(&server.uri());
     let expiring_target = sentinel_target(&server.uri());
@@ -2145,7 +2185,7 @@ async fn failed_delivery_is_removed_by_cleanup_once_retention_ends() {
 // fails the attempt after `read_timeout`, well inside `request_timeout`.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn read_timeout_bounds_a_silent_receiver() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -2163,6 +2203,7 @@ async fn read_timeout_bounds_a_silent_receiver() {
         }),
         None,
         "instance-read-timeout".into(),
+        common::push_transport(),
     );
     let target = sentinel_target(&server.uri());
 
@@ -2193,7 +2234,7 @@ async fn read_timeout_bounds_a_silent_receiver() {
 // attempt with `TlsRejected`.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tls_handshake_failure_gives_up_without_retry() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncWriteExt;
@@ -2241,7 +2282,7 @@ async fn tls_handshake_failure_gives_up_without_retry() {
 // before a POST.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn ssrf_blocked_destinations_are_never_posted() {
     for ip in ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "::"] {
         let store = Arc::new(InMemoryA2aStorage::new());
@@ -2251,6 +2292,7 @@ async fn ssrf_blocked_destinations_are_never_posted() {
             test_config(3, |c| c.allow_insecure_urls = false),
             None,
             "instance-ssrf".into(),
+            common::push_transport(),
         )
         .with_dns_resolver(Arc::new(PinResolver {
             ip: ip.parse().unwrap(),
@@ -2279,7 +2321,7 @@ async fn ssrf_blocked_destinations_are_never_posted() {
 
 /// The operator allowlist runs before DNS: a refused host is never
 /// resolved and never POSTed.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn outbound_allowlist_refuses_before_dns() {
     let store = Arc::new(InMemoryA2aStorage::new());
     let calls = Arc::new(Mutex::new(0u32));
@@ -2293,6 +2335,7 @@ async fn outbound_allowlist_refuses_before_dns() {
         test_config(3, |c| c.allow_insecure_urls = false),
         Some(validator),
         "instance-allowlist".into(),
+        common::push_transport(),
     )
     .with_dns_resolver(Arc::new(PinResolver {
         ip: "203.0.113.10".parse().unwrap(),

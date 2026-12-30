@@ -53,13 +53,13 @@ The reaper's first pass runs as soon as the loop starts, so a restarted instance
 
 **Detection latency.** A dead instance's tasks are failed between `ttl` and `2 × ttl` after its last renewal.
 
-**Where the loops run.** The renewal loop, the reaper and the stall watchdog (§2) are spawned by `A2aServerBuilder::build()`, so they run whichever way the server is served (`run`, `bind`, `into_router`, `into_routers`, `into_tonic_router`). `build()` returns an error when either option is set and no tokio runtime is current. Each loop holds the in-flight registry weakly and exits once the server state that owns the registry is dropped.
+**Where the loops run.** The renewal loop, the reaper and the stall watchdog (§2) are spawned by `A2aServerBuilder::build()`, so they run whichever way the server is served (`run`, `bind`, `into_router`, `into_routers`, `into_tonic_router`). `build()` returns an error when either option is set and no turul-rt runtime is current. Each loop holds the in-flight registry weakly and exits once the server state that owns the registry is dropped.
 
 **Operator contract.**
 
 - Every instance writing to the store that runs executors must enable the lease with the same `ttl`, or run none. An instance without the lease writes no lease, so its tasks are never reaped (and never wrongly reaped).
 - Instance clocks must agree to within `ttl / 3`; expiry is written and compared in application time on every backend. A renewed lease has between `2 × ttl / 3` and `ttl` of headroom, and a peer whose clock runs ahead by more than that fails live tasks.
-- Build the server in the tokio runtime that will serve it. The loops are spawned on the runtime current at `build()`; building in a short-lived runtime and serving elsewhere stops renewal, and peers then fail this instance's tasks. A server that is built but never served still runs its loops until it is dropped.
+- Build the server in the turul-rt runtime that will serve it. The loops are spawned on the runtime current at `build()`; building in a short-lived runtime and serving elsewhere stops renewal, and peers then fail this instance's tasks. A server that is built but never served still runs its loops until it is dropped.
 - An instance paused longer than `ttl` (a stop-the-world stall, a suspended VM) loses its tasks: peers fail them, and the paused executors find their sinks closed when they resume. This is the standard lease trade-off; choose `ttl` above the worst expected pause.
 - On DynamoDB the reaper is a consistent-read `Scan` of the tasks table every `ttl` per instance, filtered to lease items, followed by a batch read of the expired leases' task items; the scan's cost scales with table size. On SQL it is one `SELECT` over `a2a_tasks` per tick.
 - The SQL column must exist before the lease is enabled. A server with the lease off never reads or writes it, so a store created by an earlier release keeps working until the lease is turned on.
@@ -113,7 +113,7 @@ This contract was introduced by ADR-028 and is owned here from this release.
 4. **Reaper fails a dead instance's task.** A task seeded `WORKING` with an expired lease is `FAILED` within one reaper tick, with the reason in an agent-role message, its event log gains exactly one `FAILED` status update, and its lease is cleared. A task without a lease and client-held/terminal tasks are untouched.
 5. **Multi-instance safety (end to end).** Two servers share one store, both lease-enabled. A long executor runs on server A; server B's reaper runs for several `ttl`s and the task stays `WORKING`. When server A's state is dropped (renewal stops) and the executor is gone, B fails the task within `2 × ttl`. Over HTTP, `GetTask` returns the `FAILED` task with its reason.
 6. **Loops on every serving path.** With the lease set, a server served through `into_router()` renews and reaps.
-7. **Builder validation.** Zero `ttl` or stall timeout is rejected by `build()`; either option without a current tokio runtime is rejected by `build()`.
+7. **Builder validation.** Zero `ttl` or stall timeout is rejected by `build()`; either option without a current turul-rt runtime is rejected by `build()`.
 8. **Stall.** A silent executor's task is `FAILED` with the stall reason after the timeout and its executor is aborted after `timeout_abort_grace`; a blocking send on it returns that `FAILED` task. An executor that calls `heartbeat()` more often than the timeout is not failed. An executor that raised `INPUT_REQUIRED` and then idles is not failed. An executor that raised `INPUT_REQUIRED`, resumed `WORKING` and then goes silent is failed. A cancelled executor is not failed by the watchdog.
 9. **Lambda writes no lease.** The Lambda adapter's builder clears the lease and stall options from any runtime configuration it is given.
 
@@ -132,3 +132,4 @@ This contract was introduced by ADR-028 and is owned here from this release.
 
 - 2026-10-25: Initial acceptance. Supersedes ADR-028.
 - 2026-10-25: §3 adds the idle-task sweep (ADR-026 §2a) as a caller of `commit_framework_terminal`. The listing row type `ExecutorHeldTask` is renamed `SupervisedTask`, since the idle-task listing returns client-held tasks through the same type.
+- 2026-12-29 — `build()` requires a turul-rt runtime; the loops run on the server's task scope (ADR-034).

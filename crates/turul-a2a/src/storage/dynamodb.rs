@@ -255,6 +255,7 @@ pub struct DynamoDbA2aStorage {
 impl DynamoDbA2aStorage {
     /// Creates a store using a DynamoDB client built from the default AWS configuration chain.
     pub async fn new(config: DynamoDbConfig) -> Result<Self, A2aStorageError> {
+        Self::require_tokio()?;
         let aws_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
         let client = Client::new(&aws_config);
         Ok(Self {
@@ -265,12 +266,26 @@ impl DynamoDbA2aStorage {
     }
 
     /// Creates a store from an existing DynamoDB client.
-    pub fn from_client(client: Client, config: DynamoDbConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`A2aStorageError::DatabaseError`] without a current Tokio runtime.
+    pub fn from_client(client: Client, config: DynamoDbConfig) -> Result<Self, A2aStorageError> {
+        Self::require_tokio()?;
+        Ok(Self {
             client,
             config,
             push_dispatch_enabled: false,
+        })
+    }
+
+    fn require_tokio() -> Result<(), A2aStorageError> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(A2aStorageError::DatabaseError(
+                "DynamoDB storage needs a runtime on the Tokio backend".into(),
+            ));
         }
+        Ok(())
     }
 
     /// Opt in to atomic pending-dispatch marker writes.
@@ -4400,7 +4415,8 @@ mod tests {
                 push_pending_dispatches_table: TEST_PENDING_DISPATCHES_TABLE.into(),
                 ..DynamoDbConfig::default()
             },
-        );
+        )
+        .expect("on Tokio");
 
         Some(TestStorage {
             inner: storage,
@@ -4972,103 +4988,103 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_create_and_retrieve() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_create_and_retrieve(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_state_machine_enforcement() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_state_machine_enforcement(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_state_rejection() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_terminal_state_rejection(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_tenant_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_tenant_isolation(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_owner_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_owner_isolation(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_history_length() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_history_length(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_pagination() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_pagination(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_pagination_exact_multiple() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_pagination_exact_multiple(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_page_size_bounds() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_page_size_bounds(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_status_timestamp_after() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_status_timestamp_after(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_filter_by_status() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_filter_by_status(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_filter_by_context_id() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_filter_by_context_id(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_append_message() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_append_message(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_append_artifact() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_append_artifact(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_task_count() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_task_count(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_owner_isolation_mutations() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_owner_isolation_mutations(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_chunk_semantics() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_artifact_chunk_semantics(&s).await;
@@ -5076,43 +5092,43 @@ mod tests {
 
     // Artifact storage separation contract scenarios
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_separation_roundtrip() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_artifact_separation_roundtrip(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_chunks_survive_status_transition() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_artifact_chunks_survive_status_transition(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_removal_via_full_task_write() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_artifact_removal_via_full_task_write(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_orders_by_status_timestamp() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_orders_by_status_timestamp(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_list_include_artifacts_branches() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_list_include_artifacts_branches(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_create_task_with_artifacts() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_create_task_with_artifacts(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_delete_task_removes_artifact_records() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_delete_task_removes_artifact_records(&s).await;
@@ -5209,7 +5225,7 @@ mod tests {
     /// sets `ttl` to now + the configured TTL, and event items carry their
     /// write-time `ttl`. DynamoDB reaps on it; the application never scans
     /// and deletes.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_native_ttl_attributes_on_tasks_and_events() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5385,7 +5401,7 @@ mod tests {
     /// id is never listed and leaves task reads unaffected, one listing
     /// removes the orphan lease item, `None` deletes a lease, and no
     /// task-item read returns or counts a lease item.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_lease_is_a_separate_item_ignored_by_task_reads() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5476,7 +5492,7 @@ mod tests {
 
     /// The listing deletes the lease of a task that is no longer
     /// SUBMITTED or WORKING, and never lists it.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_expired_lease_listing_deletes_lease_of_terminal_task() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5524,7 +5540,7 @@ mod tests {
 
     /// A stale lease is deleted only while its expiry is the one the scan
     /// read; a lease renewed since is left alone.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_stale_lease_delete_is_conditional_on_the_seen_expiry() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5549,7 +5565,7 @@ mod tests {
     }
 
     /// Deleting a task removes its lease item with it.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_delete_task_removes_lease_item() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5574,7 +5590,7 @@ mod tests {
 
     /// A renewal running while the task is written repeatedly is never
     /// lost: the final lease equals the last renewal.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_lease_renewal_concurrent_with_task_writes() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5632,7 +5648,7 @@ mod tests {
     /// A failing push-config lookup (here, a table that does not exist,
     /// as on a deployment without push) does not stop the terminal write
     /// from stamping the task's `ttl` onto its artifact items.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_artifact_ttl_is_stamped_when_push_config_lookup_fails() {
         skip_unless_dynamodb_env!(s);
         let s = TestStorage {
@@ -5642,7 +5658,8 @@ mod tests {
                     push_configs_table: "test_a2a_push_configs_absent".into(),
                     ..s.inner.config.clone()
                 },
-            ),
+            )
+            .expect("on Tokio"),
             tenant_prefix: s.tenant_prefix,
         };
         let tenant = s.scoped_tenant("default");
@@ -5698,7 +5715,7 @@ mod tests {
 
     /// Every path that commits a terminal state stamps the task's `ttl`
     /// onto its existing artifact and push-config items.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_every_terminal_path_stamps_child_ttl() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5782,7 +5799,7 @@ mod tests {
 
     /// Child items are stamped on the write that makes the task terminal;
     /// a later write to the terminal task does not stamp them again.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_child_ttl_is_stamped_only_on_the_terminal_transition() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5837,7 +5854,7 @@ mod tests {
     /// A delivery that gives up carries a `ttl` at the end of its
     /// failed-delivery retention, replacing the claim-time `ttl`, so the
     /// engine expires the failed-delivery record then.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_gave_up_delivery_ttl_is_retention_end() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5900,7 +5917,7 @@ mod tests {
     /// The persisted `statusState` attribute is the proto wire name owned
     /// by `TaskState::wire_name`, so the terminal-state condition
     /// expressions compare like with like.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_persisted_state_is_wire_name() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -5949,7 +5966,7 @@ mod tests {
     /// artifact bodies in taskJson, the artifact lives in the events
     /// table under the `art|`-namespaced partition, and a status
     /// transition does not rewrite the artifact item.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_status_transition_does_not_rewrite_artifact_item() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -6051,7 +6068,7 @@ mod tests {
     /// A task item without an `artifactManifest` attribute (an item this
     /// release did not write) is a storage error, never read as a task
     /// whose artifacts sit inline in `taskJson`.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_task_item_without_manifest_is_storage_error() {
         skip_unless_dynamodb_env!(s);
         let tenant = s.scoped_tenant("default");
@@ -6106,31 +6123,31 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_crud() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_config_crud(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_idempotent_delete() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_config_idempotent_delete(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_tenant_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_config_tenant_isolation(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_list_pagination() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_config_list_pagination(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_config_list_pagination_exact_multiple() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_config_list_pagination_exact_multiple(&s).await;
@@ -6138,37 +6155,37 @@ mod tests {
 
     // Event store parity tests
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_append_and_retrieve() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_event_append_and_retrieve(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_monotonic_ordering() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_event_monotonic_ordering(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_per_task_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_event_per_task_isolation(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_tenant_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_event_tenant_isolation(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_latest_sequence() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_event_latest_sequence(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_event_empty_task() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_event_empty_task(&s).await;
@@ -6176,43 +6193,43 @@ mod tests {
 
     // Atomic store parity tests
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_create_task_with_events() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_create_task_with_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_concurrent_sequence_integrity() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_concurrent_sequence_integrity(std::sync::Arc::new(s)).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_update_status_with_events() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_update_status_with_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_read_your_writes_across_traits() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_read_your_writes_across_traits(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_status_rejects_invalid_transition() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_status_rejects_invalid_transition(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_update_task_with_events() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_update_task_with_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_terminal_with_new_artifact_in_one_call() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_terminal_with_new_artifact_in_one_call(&s, &s, &s).await;
@@ -6220,7 +6237,7 @@ mod tests {
 
     // Terminal-write CAS parity tests.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_cas_single_winner_on_concurrent_terminals() {
         skip_unless_dynamodb_env!(s);
         let s = std::sync::Arc::new(s);
@@ -6232,7 +6249,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_cas_single_winner_from_submitted_includes_rejected() {
         skip_unless_dynamodb_env!(s);
         let s = std::sync::Arc::new(s);
@@ -6244,19 +6261,19 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_terminal_cas_rejects_sequential_second_terminal() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_terminal_cas_rejects_sequential_second_terminal(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_update_task_with_events_rejects_terminal_already_set() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_update_task_with_events_rejects_terminal_already_set(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_invalid_transition_distinct_from_terminal_already_set() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_invalid_transition_distinct_from_terminal_already_set(&s, &s).await;
@@ -6266,7 +6283,7 @@ mod tests {
     // the item `ttl` attribute, so `cleanup_expired` is an app-level no-op
     // returning 0. The age-based reap helpers do not apply to this backend.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_is_noop_for_engine_native_ttl() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_cleanup_is_noop_for_engine_native_ttl(&s, &s, &s).await;
@@ -6274,49 +6291,49 @@ mod tests {
 
     // Cancel-marker parity.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cancel_marker_roundtrip() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_cancel_marker_roundtrip(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_supervisor_list_cancel_requested_parity() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_supervisor_list_cancel_requested_parity(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_supervisor_executor_lease_parity() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_supervisor_executor_lease_parity(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_supervisor_idle_client_held_parity() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_supervisor_idle_client_held_parity(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_owner_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_owner_isolation(&s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_tenant_isolation() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_tenant_isolation(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_create_with_empty_events() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_create_with_empty_events(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_sequence_continuity() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_atomic_sequence_continuity(&s, &s).await;
@@ -6855,109 +6872,109 @@ mod tests {
     // A2A_DYNAMODB_TESTS; see storage()'s docstring for env vars.
     // =========================================================
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_is_exclusive() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_claim_is_exclusive(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_expired_is_reclaimable() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_claim_expired_is_reclaimable(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_outcome_fenced_to_current_claim() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_outcome_fenced_to_current_claim(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_terminal_succeeded_blocks_reclaim() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_claim_terminal_succeeded_blocks_reclaim(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_terminal_gaveup_blocks_reclaim() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_claim_terminal_gaveup_blocks_reclaim(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_claim_terminal_abandoned_blocks_reclaim_and_not_listed() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_claim_terminal_abandoned_blocks_reclaim_and_not_listed(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_attempt_started_advances_count_and_status() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_attempt_started_advances_count_and_status(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_attempt_started_is_fenced() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_attempt_started_is_fenced(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_retry_outcome_keeps_claim_open() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_retry_outcome_keeps_claim_open(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_outcome_idempotent_on_terminal() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_outcome_idempotent_on_terminal(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_sweep_counts_expired_nonterminal_and_preserves_status() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_sweep_counts_expired_nonterminal_and_preserves_status(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_list_reclaimable_filters_and_returns_identity() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_list_reclaimable_filters_and_returns_identity(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_list_failed_filters_and_orders() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_list_failed_filters_and_orders(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_list_failed_is_tenant_scoped() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_list_failed_is_tenant_scoped(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_failed_delivery_diagnostics_roundtrip() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_failed_delivery_diagnostics_roundtrip(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_attempt_started_rejected_after_terminal() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_attempt_started_rejected_after_terminal(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_outcome_does_not_overwrite_terminal() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_outcome_does_not_overwrite_terminal(&s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_push_concurrent_claim_race() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_push_concurrent_claim_race(std::sync::Arc::new(s)).await;
@@ -6965,28 +6982,28 @@ mod tests {
 
     // Atomic pending-dispatch marker parity.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_written_for_terminal_status() {
         skip_unless_dynamodb_env!(s);
         let s = s.with_push_dispatch_enabled(true);
         parity_tests::test_atomic_marker_written_for_terminal_status(&s, &s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_skipped_for_non_terminal_status() {
         skip_unless_dynamodb_env!(s);
         let s = s.with_push_dispatch_enabled(true);
         parity_tests::test_atomic_marker_skipped_for_non_terminal_status(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_skipped_for_artifact_event() {
         skip_unless_dynamodb_env!(s);
         let s = s.with_push_dispatch_enabled(true);
         parity_tests::test_atomic_marker_skipped_for_artifact_event(&s, &s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_atomic_marker_absent_when_opt_in_off() {
         skip_unless_dynamodb_env!(s);
         // default: push_dispatch_enabled=false
@@ -6995,13 +7012,13 @@ mod tests {
 
     // Causal-floor eligibility parity.
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_config_registered_at_or_after_event_not_eligible() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_config_registered_at_or_after_event_not_eligible(&s, &s, &s).await;
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_late_create_config_stamps_advanced_sequence() {
         skip_unless_dynamodb_env!(s);
         parity_tests::test_late_create_config_stamps_advanced_sequence(&s, &s, &s).await;

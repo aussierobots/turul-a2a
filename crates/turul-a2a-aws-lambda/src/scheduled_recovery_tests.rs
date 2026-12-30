@@ -47,8 +47,14 @@ async fn build_stack() -> (
         cfg,
         None,
         "scheduled-recovery-test".into(),
+        push_transport(),
     ));
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, task_storage));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        task_storage,
+        crate::test_service(),
+    ));
     (storage, dispatcher, delivery)
 }
 
@@ -95,7 +101,7 @@ async fn seed_task_with_marker(
 
 // ---------- Release-gate tests ----------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_recovers_stale_marker_and_fires_post() {
     // A marker committed before this tick's cutoff is picked up by
     // list_stale_pending_dispatches and redispatched → exactly one
@@ -150,7 +156,7 @@ async fn scheduled_sweep_recovers_stale_marker_and_fires_post() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
     // a marker that hits a transient error on
     // try_redispatch_pending is counted in
@@ -265,9 +271,15 @@ async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
         cfg,
         None,
         "flaky-sched-test".into(),
+        push_transport(),
     ));
     let push_storage: Arc<dyn A2aPushNotificationStorage> = storage.clone();
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, flaky));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        flaky,
+        crate::test_service(),
+    ));
 
     let handler = LambdaScheduledRecoveryHandler::new(dispatcher, delivery.clone()).with_config(
         LambdaScheduledRecoveryConfig {
@@ -307,7 +319,7 @@ async fn scheduled_sweep_counts_transient_error_and_retains_marker() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_processes_reclaimable_claims() {
     // Reclaimable claim rows are enumerated and redispatched. Here
     // we seed an expired non-terminal claim row directly, then run a
@@ -354,7 +366,7 @@ async fn scheduled_sweep_processes_reclaimable_claims() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_no_work_returns_zero_counts() {
     // Fresh stack, nothing seeded. Sweep should be a clean no-op.
     let (_storage, dispatcher, delivery) = build_stack().await;
@@ -369,7 +381,7 @@ async fn scheduled_sweep_no_work_returns_zero_counts() {
     assert!(response.errors.is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_respects_stale_markers_limit() {
     // The batch limit caps the markers processed per tick, so a
     // scheduler outage doesn't produce unbounded work when it
@@ -501,7 +513,7 @@ fn lambda_handler(
         .expect("builds")
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_cancels_idle_client_held_tasks() {
     let (_push_storage, dispatcher, delivery) = build_stack().await;
     let storage = InMemoryA2aStorage::new();
@@ -527,7 +539,7 @@ async fn scheduled_sweep_cancels_idle_client_held_tasks() {
     assert_eq!(handler.run_sweep().await.idle_tasks_canceled, 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn scheduled_sweep_without_idle_timeout_cancels_nothing() {
     let (_push_storage, dispatcher, delivery) = build_stack().await;
     let storage = InMemoryA2aStorage::new();
@@ -549,4 +561,17 @@ async fn scheduled_sweep_without_idle_timeout_cancels_nothing() {
         task.status().unwrap().state().unwrap(),
         TaskState::InputRequired
     );
+}
+
+/// A push transport on the current runtime; the test receivers speak plain HTTP.
+fn push_transport() -> turul_a2a::push::PushTransport {
+    let provider =
+        std::sync::Arc::new(turul_http::tls::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = turul_http::tls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(turul_http::tls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let net = turul_rt::net::Net::current().expect("a runtime");
+    turul_a2a::push::PushTransport::new(net, std::sync::Arc::new(tls)).expect("transport")
 }

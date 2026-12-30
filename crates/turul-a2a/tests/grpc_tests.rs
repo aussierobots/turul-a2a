@@ -174,15 +174,12 @@ impl Harness {
 
         let mut builder = A2aServer::builder()
             .executor(executor)
-            .storage(InMemoryA2aStorage::new())
-            // bind here is ignored because we serve on our own listener;
-            // we still have to provide something to pass build validation.
-            .bind(([127, 0, 0, 1], 0));
+            .storage(InMemoryA2aStorage::new());
         for mw in middleware {
             builder = builder.middleware(mw);
         }
         let server = builder.build().expect("build server");
-        let router = server.into_tonic_router();
+        let router = server.grpc_router().expect("grpc router");
 
         let handle = tokio::spawn(async move {
             let _ = router
@@ -241,7 +238,7 @@ fn error_info(status: &Status) -> (String, String) {
 // Unary RPC tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_send_message_success() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -264,7 +261,7 @@ async fn grpc_send_message_success() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_get_task_not_found() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -283,7 +280,7 @@ async fn grpc_get_task_not_found() {
     assert_eq!(domain, "a2a-protocol.org");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_cancel_terminal_task_rejected() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -316,7 +313,7 @@ async fn grpc_cancel_terminal_task_rejected() {
     assert_eq!(reason, "TASK_NOT_CANCELABLE");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_list_tasks_returns_created_tasks() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -352,7 +349,7 @@ async fn grpc_list_tasks_returns_created_tasks() {
     assert_eq!(inner.total_size, 3);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_push_config_crud_lifecycle() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -446,7 +443,7 @@ async fn grpc_push_config_crud_lifecycle() {
     assert_eq!(err.code(), tonic::Code::NotFound);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_extended_agent_card_success() {
     let h = Harness::start_with(ExtendedCardExecutor).await;
     let mut client = h.client().await;
@@ -476,7 +473,7 @@ impl A2aMiddleware for WithClaims {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_extended_agent_card_receives_caller_claims() {
     let h = Harness::start_with_middleware(ExtendedCardExecutor, vec![Arc::new(WithClaims)]).await;
     let mut client = h.client().await;
@@ -522,7 +519,7 @@ impl AgentExecutor for ClaimsEchoExecutor {
 
 /// The executor sees the authenticated caller's claims on gRPC sends,
 /// exactly as on HTTP.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_send_passes_caller_claims_to_the_executor() {
     let h = Harness::start_with_middleware(ClaimsEchoExecutor, vec![Arc::new(WithClaims)]).await;
     let mut client = h.client().await;
@@ -567,7 +564,7 @@ async fn grpc_send_passes_caller_claims_to_the_executor() {
     assert_eq!(seen.as_deref(), Some(expected.as_str()), "streaming send");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_extended_agent_card_not_configured() {
     // CompletingExecutor does not override extended_agent_card, so
     // the default trait impl returns None → FAILED_PRECONDITION.
@@ -589,7 +586,7 @@ async fn grpc_extended_agent_card_not_configured() {
 // Streaming tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_send_streaming_message_to_terminal() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -640,7 +637,7 @@ async fn grpc_send_streaming_message_to_terminal() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_subscribe_to_task_terminal_rejection() {
     let h = Harness::start_with(CompletingExecutor).await;
     let mut client = h.client().await;
@@ -677,7 +674,7 @@ async fn grpc_subscribe_to_task_terminal_rejection() {
     assert_eq!(domain, "a2a-protocol.org");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_tenant_scoping_end_to_end() {
     // Verifies the tenant_from helper's proto-wins-over-metadata rule
     // lands in real storage: a task created under tenant "alpha"
@@ -756,7 +753,7 @@ impl A2aMiddleware for DenyAll {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_auth_middleware_rejects_with_unauthenticated() {
     let h = Harness::start_with_middleware(CompletingExecutor, vec![Arc::new(DenyAll)]).await;
     let mut client = h.client().await;
@@ -818,7 +815,7 @@ fn assert_grpc_auth_kind(s: &Status, kind: &str) {
     assert_eq!(info.domain, "turul-a2a");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_auth_message_invalid_api_key() {
     let s = drive_get_task_err(MiddlewareError::Unauthenticated(
         turul_a2a::middleware::AuthFailureKind::InvalidApiKey,
@@ -828,7 +825,7 @@ async fn grpc_auth_message_invalid_api_key() {
     assert_grpc_auth_kind(&s, "INVALID_API_KEY");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_auth_message_invalid_token() {
     let s = drive_get_task_err(MiddlewareError::HttpChallenge(
         turul_a2a::middleware::AuthFailureKind::InvalidToken,
@@ -838,7 +835,7 @@ async fn grpc_auth_message_invalid_token() {
     assert_grpc_auth_kind(&s, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_auth_message_insufficient_scope_is_permission_denied() {
     // HTTP returns 403 here per RFC 6750 §3. gRPC has no direct 403 — the
     // closest code is PERMISSION_DENIED (same as Forbidden(*)). The
@@ -851,7 +848,7 @@ async fn grpc_auth_message_insufficient_scope_is_permission_denied() {
     assert_grpc_auth_kind(&s, "INSUFFICIENT_SCOPE");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_auth_internal_never_leaks_inner_string() {
     // Regression: the inner String on `MiddlewareError::Internal(_)`
     // MUST NOT reach the wire. The gRPC layer must collapse it to the

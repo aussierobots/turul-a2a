@@ -15,45 +15,42 @@
 //! 4. `TASK_STATE_COMPLETED` is the only status update and the last
 //!    event, and the server closes the stream after it.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use futures::StreamExt;
+use std::sync::Arc;
 use streaming_agent::{ARTIFACT_ID, CANNED_SUFFIX, StreamingExecutor};
 use turul_a2a::A2aServer;
 use turul_a2a_client::{A2aClient, MessageBuilder, StreamEvent};
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_native::Runtime)]
 async fn streaming_agent_emits_chunks_then_completes() {
-    let (std_listener, port) = reserve_port();
-    let tokio_listener =
-        tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener");
-
     let server = A2aServer::builder()
         .executor(StreamingExecutor { delay_ms: 0 })
-        .bind(([127, 0, 0, 1], port))
         .build()
         .expect("build server");
-    let router = server.into_router();
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let server_handle = server.serve(listener).expect("serve");
+    let port = server_handle.local_addr().port();
 
-    // Keep the JoinHandle so we can abort at test end and avoid
-    // leaking a background task into the test harness.
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(tokio_listener, router).await;
-    });
-
-    let client = A2aClient::new(format!("http://127.0.0.1:{port}"));
+    let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
     let request = MessageBuilder::new().text("hi").build();
     let stream_future = client.send_streaming_message(request);
-    let mut stream = tokio::time::timeout(Duration::from_secs(5), stream_future)
+    let mut stream = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), stream_future)
         .await
         .expect("connection opens promptly")
         .expect("send_streaming_message ok");
@@ -61,7 +58,8 @@ async fn streaming_agent_emits_chunks_then_completes() {
     // Read until the server ends the stream; a stream still open when
     // the wait elapses fails the test.
     let mut events = Vec::new();
-    while let Some(next) = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    while let Some(next) = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("the server closes the stream after the terminal event")
     {
@@ -127,6 +125,5 @@ async fn streaming_agent_emits_chunks_then_completes() {
 
     // Clean up the spawned server task so the test harness doesn't
     // leak a listening socket into subsequent tests.
-    server_handle.abort();
-    let _ = server_handle.await;
+    drop(server_handle);
 }

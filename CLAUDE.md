@@ -18,6 +18,7 @@ Turul-a2a is a Rust implementation of the A2A (Agent-to-Agent) Protocol v1.0. Li
 ## Build & Development Commands
 
 ```bash
+scripts/fetch-turul.sh                     # Once per checkout and after a pin in ci/*.rev changes: turul-rt and turul-http into .turul/
 cargo build --workspace                    # Build all crates
 cargo check --workspace                    # Type-check
 cargo test --workspace                     # Run all tests
@@ -30,6 +31,7 @@ cargo test -p turul-a2a-proto              # Proto generation + wire format
 cargo test -p turul-a2a-types              # Types, state machine, wrappers
 cargo test -p turul-a2a                    # Server, storage, handlers, auth, E2E
 cargo test -p turul-a2a-auth               # Auth middleware (API key, Bearer)
+cargo test -p turul-a2a-auth --no-default-features --features rust_crypto   # same suite on the RustCrypto backend; never test this crate with --all-features (both backends on panics)
 cargo test -p turul-a2a-client             # Client library
 cargo check -p turul-a2a-client --target wasm32-unknown-unknown   # Client builds for wasm (ADR-033)
 TURUL_WASM_E2E_URL=http://127.0.0.1:3014 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
@@ -62,6 +64,7 @@ cargo lambda watch -p lambda-agent         # Lambda agent via cargo-lambda
 
 - Commit messages: succinct, no Co-Authored-By attribution
 - Do not push unless explicitly asked
+- Two long-lived branches: `main` and the branch of the release in progress (`feat/0.3.0`), with one draft PR for it. Commit development work to that branch in meaningful increments; never stack branches or PRs on one another
 - Version bumps follow SemVer per the user's global versioning rule (patch = compatible runtime, minor = contract change, major = breaking architecture). See `CHANGELOG.md` for per-release classification.
 
 ## CHANGELOG.md style
@@ -123,10 +126,10 @@ Authorize each `cargo publish` call separately. A prior "go ahead" does not auth
 
 - `turul-a2a-proto` — prost-generated types from `a2a.proto`. Build.rs generates via `prost-build` + `pbjson-build`. JSON serialization uses camelCase (proto JSON mapping) via pbjson.
 - `turul-a2a-types` — Ergonomic Rust wrappers over proto types. Publishable, no server/storage/auth deps. `#[non_exhaustive]` on all public types. State machine enforcement on `TaskState`.
-- `turul-a2a` — Server + storage + HTTP/JSON-RPC/SSE transports + auth middleware foundation. Feature-gated backends (in-memory default). `AgentExecutor` trait, `A2aMiddleware` trait, `A2aServer::builder()`.
+- `turul-a2a` — Server + storage + HTTP/JSON-RPC/SSE transports (a `turul_http::Handler` on a `turul-rt` runtime, ADR-034) + auth middleware foundation. Feature-gated backends (in-memory default); SQL, DynamoDB and gRPC need the Tokio backend. `AgentExecutor` trait, `A2aMiddleware` trait, `A2aServer::builder()`.
 - `turul-a2a-auth` — Concrete auth middleware: `BearerMiddleware` (JWT), `ApiKeyMiddleware`. Uses the external `turul-jwt-validator` crate.
 - `turul-a2a-client` — Independent A2A client: discovery, send, get, cancel, list, auth, tenant. Builds for `wasm32-unknown-unknown` (HTTP+JSON only; no tokio in its dependencies, ADR-033).
-- `turul-a2a-aws-lambda` — Lambda adapter: thin wrapper over same Router, request/response only (ADR-008).
+- `turul-a2a-aws-lambda` — Lambda adapter: thin wrapper over the same request handler, request/response only (ADR-008).
 
 ### Preludes
 
@@ -152,7 +155,7 @@ Google well-known types `google.protobuf.Struct` / `Value` map to `pbjson_types`
 
 - **Agent card**: `capabilities.pushNotifications = true` (`AgentCardBuilder::push_notifications(true)`). Without it every push-config operation, and any inline `taskPushNotificationConfig`, is refused with `PushNotificationNotSupportedError` (A2A v1.0.1 §3.3.4).
 - **Storage**: `InMemoryA2aStorage::new().with_push_dispatch_enabled(true)` (and equivalents per backend) so atomic commits write the pending-dispatch marker.
-- **Builder**: `.push_delivery_store(storage.clone())` to register the consumer.
+- **Builder**: `.push_delivery_store(storage.clone(), transport)` to register the consumer, with a `PushTransport` made from the outbound connector and TLS configuration.
 
 The builder rejects inconsistent storage/builder configurations (ADR-013 §4.3); it does not cross-check the card flag. Non-push adopters need none of the three. The same rule applies to the other capability flags: `streaming` gates SendStreamingMessage/SubscribeToTask and `extendedAgentCard` gates GetExtendedAgentCard, and an unset flag means unsupported.
 
@@ -168,11 +171,12 @@ The builder rejects inconsistent storage/builder configurations (ADR-013 §4.3);
 - **Cancel**: `CancelTask` trips the executor's token. `cancel_abort_grace` later the executor is aborted unless it committed its own terminal through its sink — an earlier INPUT_REQUIRED/AUTH_REQUIRED does not count (`InFlightHandle::cancel_then_abort_after`; the cross-instance poller applies the same rule on the instance running the executor). `cancel_handler_grace` bounds only the handler's wait: if no terminal has landed by then, the handler commits the framework CANCELED and returns it. The terminal is the handler's framework CANCELED or whichever writer wins the CAS; the grace wait and that commit run detached from the request, so a dropped request still ends CANCELED. Work an executor spawned detached from its own future is not reached. ADR-012 §3.
 - **Panic**: the supervisor commits FAILED ("executor panicked") through the sink; an aborted executor gets no commit from the supervisor. ADR-010 §4.4.
 - **Blocking send**: once the executor's token is tripped by a cancel or a stall rather than the send's own soft deadline, the send re-reads the task every `cancel_handler_poll_interval` and returns it as soon as it is terminal, so a framework-committed terminal does not wait out the hard deadline.
-- **Executor lease** (`A2aServerBuilder::executor_lease(ttl)`, opt-in): the lease is written before the turn commits WORKING, renewed every `ttl / 3` by each instance for its in-flight executors, and cleared when the executor exits having ended its turn (an aborted executor keeps it, so an unresolved task still expires into the reaper). A reaper on each instance fails SUBMITTED/WORKING tasks whose lease has expired, through `supervisor_list_expired_executor_leases`. Safe with several instances sharing one store when every instance runs the lease; tasks without a lease are never reaped. On DynamoDB the lease is a separate item in the tasks table (task writes replace the whole task item and would lose a concurrent renewal); every tasks-table read ignores it. The renewal, reaper and stall loops are spawned by `build()`, so every serving path (`run`, `bind`, `into_router`, `into_routers`, `into_tonic_router`) gets them. SQL stores must have the `lease_expires_at` column before the lease is enabled; stores are re-created, not migrated. ADR-029 §1.
+- **Executor lease** (`A2aServerBuilder::executor_lease(ttl)`, opt-in): the lease is written before the turn commits WORKING, renewed every `ttl / 3` by each instance for its in-flight executors, and cleared when the executor exits having ended its turn (an aborted executor keeps it, so an unresolved task still expires into the reaper). A reaper on each instance fails SUBMITTED/WORKING tasks whose lease has expired, through `supervisor_list_expired_executor_leases`. Safe with several instances sharing one store when every instance runs the lease; tasks without a lease are never reaped. On DynamoDB the lease is a separate item in the tasks table (task writes replace the whole task item and would lose a concurrent renewal); every tasks-table read ignores it. The renewal, reaper and stall loops are spawned by `build()`, so every serving path (`serve`, `handler`, `grpc_router`) gets them. SQL stores must have the `lease_expires_at` column before the lease is enabled; stores are re-created, not migrated. ADR-029 §1.
 - **Stall** (`A2aServerBuilder::executor_stall_timeout(timeout)`, opt-in): an executor that records no progress (an event committed through its `EventSink`, or `EventSink::heartbeat()`) for `timeout` is failed — unless its latest status is INPUT_REQUIRED/AUTH_REQUIRED, it committed a terminal, or it was cancelled — its token is tripped, and it is aborted after `timeout_abort_grace`. ADR-029 §2.
 - **Retention**: only terminal tasks expire (SQL/in-memory filter on terminal states; on DynamoDB the task item, its artifacts and push configs get `ttl` only once the task is terminal). ADR-026 §2.
 - **Idle tasks** (`A2aServerBuilder::idle_task_timeout(timeout)`, opt-in): a task whose status has been INPUT_REQUIRED/AUTH_REQUIRED for longer than `timeout` is committed CANCELED with an agent-role reason; a still-running local executor is aborted after `cancel_abort_grace`. Self-hosted servers sweep at build and every `timeout / 4` through `supervisor_list_idle_client_held_tasks`; on Lambda, `LambdaScheduledRecoveryHandler::with_idle_task_sweep` runs one sweep per tick (the Lambda builder keeps this option). ADR-026 §2a.
-- **Framework terminals**: every framework-committed terminal (cancel fallback, blocking hard timeout, unstarted-turn compensation, Lambda pre-dispatch cancel, lease reaper, stall watchdog, idle-task sweep) goes through one helper, `commit_framework_terminal` in `router.rs`.
+- **Graceful shutdown** (`RunningA2aServer::shutdown`, `A2aServer::shutdown`): an admission gate refuses new sends, streams end, executors get the grace, then cancel, abort and a FAILED terminal unless the task is terminal or waiting on its client. Dropping the server commits nothing.
+- **Framework terminals**: every framework-committed terminal (cancel fallback, blocking hard timeout, unstarted-turn compensation, Lambda pre-dispatch cancel, lease reaper, stall watchdog, idle-task sweep, shutdown) goes through one helper, `commit_framework_terminal` in `router.rs`.
 
 ### Architecture Decision Records
 

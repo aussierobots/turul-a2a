@@ -3,14 +3,15 @@
 //! Exercises security_schemes + security_requirements merge through the real
 //! A2aServer::builder(), not just middleware unit tests.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::A2aServer;
 use turul_a2a::error::A2aError;
@@ -187,13 +188,13 @@ impl A2aMiddleware for DuplicateBearerMiddleware {
     }
 }
 
-async fn get_agent_card(router: axum::Router) -> serde_json::Value {
+async fn get_agent_card(router: turul_a2a::A2aHandler) -> serde_json::Value {
     let req = Request::get("/.well-known/agent-card.json")
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     serde_json::from_slice(&body).unwrap()
 }
 
@@ -201,13 +202,13 @@ async fn get_agent_card(router: axum::Router) -> serde_json::Value {
 // Tests
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_middleware_agent_card_has_no_security() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
         .build()
         .unwrap();
-    let card = get_agent_card(server.into_router()).await;
+    let card = get_agent_card(server.handler()).await;
     // No security schemes or requirements
     let schemes = card.get("securitySchemes");
     assert!(
@@ -216,14 +217,14 @@ async fn no_middleware_agent_card_has_no_security() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn single_middleware_populates_agent_card() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
         .middleware(Arc::new(ApiKeyTestMiddleware))
         .build()
         .unwrap();
-    let card = get_agent_card(server.into_router()).await;
+    let card = get_agent_card(server.handler()).await;
 
     let schemes = card["securitySchemes"].as_object().unwrap();
     assert!(schemes.contains_key("apiKey"), "Should have apiKey scheme");
@@ -232,7 +233,7 @@ async fn single_middleware_populates_agent_card() {
     assert_eq!(reqs.len(), 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn anyof_middleware_produces_or_requirements() {
     let any = AnyOfMiddleware::new(vec![
         Arc::new(ApiKeyTestMiddleware),
@@ -243,7 +244,7 @@ async fn anyof_middleware_produces_or_requirements() {
         .middleware(Arc::new(any))
         .build()
         .unwrap();
-    let card = get_agent_card(server.into_router()).await;
+    let card = get_agent_card(server.handler()).await;
 
     let schemes = card["securitySchemes"].as_object().unwrap();
     assert!(schemes.contains_key("apiKey"));
@@ -253,7 +254,7 @@ async fn anyof_middleware_produces_or_requirements() {
     assert_eq!(reqs.len(), 2, "AnyOf should produce 2 requirements (OR)");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stacked_middleware_produces_and_requirements() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
@@ -261,7 +262,7 @@ async fn stacked_middleware_produces_and_requirements() {
         .middleware(Arc::new(BearerTestMiddleware))
         .build()
         .unwrap();
-    let card = get_agent_card(server.into_router()).await;
+    let card = get_agent_card(server.handler()).await;
 
     let schemes = card["securitySchemes"].as_object().unwrap();
     assert!(schemes.contains_key("apiKey"));
@@ -280,7 +281,7 @@ async fn stacked_middleware_produces_and_requirements() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn same_name_identical_definition_deduplicates() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
@@ -288,7 +289,7 @@ async fn same_name_identical_definition_deduplicates() {
         .middleware(Arc::new(DuplicateBearerMiddleware))
         .build()
         .unwrap();
-    let card = get_agent_card(server.into_router()).await;
+    let card = get_agent_card(server.handler()).await;
 
     let schemes = card["securitySchemes"].as_object().unwrap();
     assert_eq!(schemes.len(), 1, "Identical defs should dedup to 1 scheme");
@@ -309,14 +310,14 @@ fn same_name_different_definition_fails_build() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn bearer_scopes_appear_in_requirements() {
     let server = A2aServer::builder()
         .executor(DummyExecutor)
         .middleware(Arc::new(BearerTestMiddleware))
         .build()
         .unwrap();
-    let card = get_agent_card(server.into_router()).await;
+    let card = get_agent_card(server.handler()).await;
 
     let reqs = card["securityRequirements"].as_array().unwrap();
     let bearer_scopes = &reqs[0]["schemes"]["bearer"]["list"];

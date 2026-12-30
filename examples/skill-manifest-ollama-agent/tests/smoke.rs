@@ -103,7 +103,7 @@ async fn spawn_agent() -> AgentGuard {
     guard
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn offline_smoke_end_to_end() {
     let agent = spawn_agent().await;
     let client = reqwest::Client::new();

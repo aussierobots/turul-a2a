@@ -116,3 +116,4 @@ D3 gets its own ADR when prioritized.
 - 2026-10-22 — `Last-Event-ID` replay removed (ADR-014 §2.3 item 3).
 - 2026-10-22 — Trust boundary: recorded which authorizer sources are mapped and the tests that pin the strip-then-inject order.
 - 2026-11-16 — Header: a Lambda invocation starts no push fan-out (ADR-013 §4.4).
+- 2026-12-29 — The adapter calls the same request handler as the self-hosted server, with one request context per invocation carrying the Lambda deadline. Streaming paths are refused before the handler.

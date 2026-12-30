@@ -5,17 +5,18 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+turul-rt = { workspace = true, features = ["native"] }
 turul-a2a = { workspace = true }
 turul-a2a-auth = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-axum = { workspace = true }
-http-body-util = { workspace = true }
-tower = { workspace = true, features = ["util"] }
+turul-rt-native = { workspace = true }
+turul-http = { workspace = true }
+turul-rt-core = { workspace = true }

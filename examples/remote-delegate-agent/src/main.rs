@@ -28,18 +28,23 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use turul_rt::RuntimeHandle;
 
 use async_trait::async_trait;
+use rustls_platform_verifier::BuilderVerifierExt;
 use turul_a2a::A2aServer;
 use turul_a2a::card_builder::AgentCardBuilder;
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
 use turul_a2a::profiles::SKILL_INVOCATION_PROFILE_V1;
 use turul_a2a_client::response::SendResponse;
-use turul_a2a_client::{A2aClient, A2aClientError, ClientAuth};
+use turul_a2a_client::{A2aClient, A2aClientError, ClientAuth, HttpClient, HttpError};
 use turul_a2a_proto as pb;
 use turul_a2a_types::wire::errors;
 use turul_a2a_types::{Message, Task};
+use turul_http::hyper::Client;
+use turul_http::tls::TlsConnector;
+use turul_rt::net::Net;
 
 const DEFAULT_BIND_PORT: u16 = 3016;
 const DEFAULT_REMOTE_URL: &str = "http://localhost:3010";
@@ -80,13 +85,26 @@ fn forwardable_extensions(upstream_card: &pb::AgentCard) -> Vec<pb::AgentExtensi
         .unwrap_or_default()
 }
 
+/// The transport to the upstream, over `http` or `https`. It trusts the
+/// certificates the operating system trusts.
+fn upstream_http() -> Result<Arc<dyn HttpClient>, Box<dyn std::error::Error>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    let connector = TlsConnector::new(Net::current()?, Arc::new(tls))?;
+    Ok(Arc::new(Client::builder().connector(connector).build()?))
+}
+
 impl RemoteDelegateExecutor {
     async fn build(config: DelegateConfig) -> Result<Self, Box<dyn std::error::Error>> {
-        // Construct an HTTP client with our per-call timeout, then attach
+        // The per-call timeout also bounds discovery at start-up. Attach
         // optional bearer credentials. The bearer is the delegate's own
         // credential for the upstream — caller credentials are NOT
         // forwarded (see README "Auth forwarding").
-        let mut client = A2aClient::new(&config.remote_url);
+        let mut client = A2aClient::new(&config.remote_url, upstream_http()?)
+            .with_timeout(Some(Duration::from_secs(config.timeout_secs)));
         if let Some(token) = config.bearer_token.as_deref() {
             client = client.with_auth(ClientAuth::Bearer(token.to_string()));
         }
@@ -165,11 +183,11 @@ impl AgentExecutor for RemoteDelegateExecutor {
                 .with_extensions(ctx.activated_extensions.clone())
         };
 
-        // The A2aClient already carries an internal HTTP timeout, but we
-        // wrap with tokio::time::timeout so the deadline applies even if
-        // the underlying client's timeout configuration changes shape.
-        let send_result =
-            tokio::time::timeout(self.timeout, client.send_message_proto(outbound)).await;
+        // The client has the same timeout; this deadline also covers the
+        // whole call, whatever the client is configured with.
+        let send_result = RuntimeHandle::current()
+            .timeout(self.timeout, client.send_message_proto(outbound))
+            .await;
 
         let proto_resp = match send_result {
             Ok(Ok(resp)) => resp,
@@ -322,11 +340,11 @@ fn map_upstream_error(err: A2aClientError) -> A2aError {
         A2aClientError::Http { status, message } => {
             A2aError::Internal(format!("upstream non-A2A HTTP {status}: {message}"))
         }
-        A2aClientError::Request(e) if e.is_timeout() => {
+        A2aClientError::Request(e @ HttpError::Timeout) => {
             A2aError::Internal(format!("upstream timed out (transport layer): {e}"))
         }
         A2aClientError::Request(e) => A2aError::Internal(format!("upstream unreachable: {e}")),
-        A2aClientError::Json(e) => {
+        A2aClientError::Decode(e) => {
             A2aError::Internal(format!("upstream response not JSON-parseable: {e}"))
         }
         A2aClientError::Conversion(msg) => {
@@ -370,7 +388,7 @@ impl DelegateConfig {
     }
 }
 
-#[tokio::main]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt::init();
@@ -384,12 +402,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let executor = RemoteDelegateExecutor::build(config.clone()).await?;
     let upstream_name = executor.upstream_card.name.clone();
 
-    let server = A2aServer::builder()
+    let listener = Net::current()?.bind(([0, 0, 0, 0], port).into()).await?;
+    let mut server = A2aServer::builder()
         .executor(executor)
-        .bind(([0, 0, 0, 0], port))
         .build()?
-        .bind()
-        .await?;
+        .serve(listener)?;
 
     // The address actually bound: `A2A_PORT=0` lets the OS pick a free
     // port, and the smoke tests read it from this line.
@@ -416,8 +433,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    -d '{{\"message\":{{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{{\"text\":\"{{\\\"user\\\":{{\\\"name\\\":\\\"Ada\\\"}}}}\"}}]}}}}'"
     );
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }
 
 #[cfg(test)]
@@ -571,7 +587,7 @@ mod unit {
 
     #[test]
     fn map_upstream_error_transport_failures_are_internal() {
-        // Bare conversion: cannot easily fake a reqwest::Error,
+        // Bare conversion: cannot easily fake a transport error,
         // so we exercise Http and the other variants instead.
         let err = A2aClientError::Http {
             status: 502,

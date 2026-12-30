@@ -15,44 +15,45 @@
 //! - `task.contextId` is also stable.
 //! - State transitions: turn 1 → `INPUT_REQUIRED`, turn 2 → `COMPLETED`.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use interrupting_agent::FlightBookingExecutor;
+use std::sync::Arc;
 use turul_a2a::A2aServer;
 use turul_a2a_client::{A2aClient, MessageBuilder};
 use turul_a2a_types::TaskState;
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
-fn reserve_port() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.set_nonblocking(true).expect("set_nonblocking");
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
+/// Plain HTTP on the current runtime's sockets.
+fn http() -> Arc<dyn turul_a2a_client::HttpClient> {
+    let connector = TcpConnector::new(Net::current().unwrap());
+    Arc::new(Client::builder().connector(connector).build().unwrap())
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_native::Runtime)]
 async fn input_required_then_continuation_with_same_task_id() {
-    let (std_listener, port) = reserve_port();
-    let tokio_listener =
-        tokio::net::TcpListener::from_std(std_listener).expect("std -> tokio listener");
     let server = A2aServer::builder()
         .executor(FlightBookingExecutor)
-        .bind(([127, 0, 0, 1], port))
         .build()
         .expect("build server");
-    let router = server.into_router();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(tokio_listener, router).await;
-    });
+    let listener = turul_rt::net::Net::current()
+        .expect("a runtime")
+        .bind(([127, 0, 0, 1], 0).into())
+        .await
+        .expect("bind ephemeral port");
+    let server_handle = server.serve(listener).expect("serve");
+    let port = server_handle.local_addr().port();
 
-    let client = A2aClient::new(format!("http://127.0.0.1:{port}"));
+    let client = A2aClient::new(format!("http://127.0.0.1:{port}"), http());
 
     eprintln!();
     eprintln!("=== TURN 1 — book a flight, expect INPUT_REQUIRED ===");
     let req1 = MessageBuilder::new()
         .text("I want to book a flight")
         .build();
-    let task1 = tokio::time::timeout(Duration::from_secs(5), client.send_message(req1))
+    let task1 = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), client.send_message(req1))
         .await
         .expect("turn1 in time")
         .expect("turn1 ok")
@@ -93,7 +94,8 @@ async fn input_required_then_continuation_with_same_task_id() {
         .task_id(&task_id)
         .context_id(&context_id)
         .build();
-    let task2 = tokio::time::timeout(Duration::from_secs(5), client.send_message(req2))
+    let task2 = turul_rt::RuntimeHandle::current()
+        .timeout(Duration::from_secs(5), client.send_message(req2))
         .await
         .expect("turn2 in time")
         .expect("turn2 ok")
@@ -146,5 +148,5 @@ async fn input_required_then_continuation_with_same_task_id() {
         "booking artifact should also contain the original request from history; got: {body}"
     );
 
-    server_handle.abort();
+    drop(server_handle);
 }

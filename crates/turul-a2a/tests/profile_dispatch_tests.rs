@@ -27,10 +27,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -157,7 +156,7 @@ fn skill_id_check_applies_only_when_profile_negotiated() {
 
 /// Not activated, `required = false`: the default executor receives the
 /// message unchanged and there is no echo.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extension_not_activated_runs_default_executor() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -184,7 +183,7 @@ async fn extension_not_activated_runs_default_executor() {
 
 /// Activated with a skill id: echo header, and the executor receives the
 /// skill id in `Message.metadata` for its own routing.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extension_activated_passes_skill_id_to_executor_and_echoes() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -211,7 +210,7 @@ async fn extension_activated_passes_skill_id_to_executor_and_echoes() {
 /// The framework does not know which skills exist: an id the agent does
 /// not recognise still reaches the executor, which decides between
 /// InvalidParams and falling through to default behaviour.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extension_activated_unknown_skill_id_is_left_to_the_executor() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -228,7 +227,7 @@ async fn extension_activated_unknown_skill_id_is_left_to_the_executor() {
 
 /// Activated without `a2a.skillId`: InvalidParams (HTTP 400) and the
 /// executor never runs.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extension_activated_missing_skill_id_returns_invalid_params() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -255,7 +254,7 @@ async fn extension_activated_missing_skill_id_returns_invalid_params() {
     assert!(seen.skill_ids().is_empty(), "executor must not run");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extension_activated_non_string_skill_id_returns_invalid_params() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -272,7 +271,7 @@ async fn extension_activated_non_string_skill_id_returns_invalid_params() {
 
 /// The skill-id check belongs to the profile: an agent that does not
 /// advertise it ignores the header and applies no request-shape check.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn profile_header_on_agent_without_profile_is_ignored() {
     let seen = Seen::default();
     let router = A2aServer::builder()
@@ -283,7 +282,7 @@ async fn profile_header_on_agent_without_profile_is_ignored() {
         .storage(InMemoryA2aStorage::new())
         .build()
         .unwrap()
-        .into_router();
+        .handler();
     let resp = router
         .oneshot(http_post(
             "/message:send",
@@ -301,7 +300,7 @@ async fn profile_header_on_agent_without_profile_is_ignored() {
 /// `ExtensionSupportRequiredError` (HTTP 400, `FAILED_PRECONDITION`) on
 /// blocking and streaming sends, default and tenant routes, before the
 /// executor runs.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_send_required_extension_missing_returns_extension_support_required() {
     for path in ["/message:send", "/message:stream", "/acme/message:send"] {
         let (router, seen) =
@@ -331,7 +330,7 @@ async fn http_send_required_extension_missing_returns_extension_support_required
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_required_extension_missing_returns_extension_support_required() {
     for method in ["SendMessage", "SendStreamingMessage"] {
         let (router, seen) =
@@ -362,7 +361,7 @@ async fn jsonrpc_send_required_extension_missing_returns_extension_support_requi
 /// request, not only sends: GetTask, ListTasks and the extended card are
 /// refused too, while agent-card discovery stays reachable so a client can
 /// learn which extensions to activate.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn required_extension_is_enforced_on_every_http_and_jsonrpc_operation() {
     let get = |uri: &str| {
         Request::builder()
@@ -420,7 +419,7 @@ async fn required_extension_is_enforced_on_every_http_and_jsonrpc_operation() {
 
 /// The negotiated set reaches the executor: the profile URI when the
 /// client activated it, nothing otherwise.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn executor_sees_activated_extensions() {
     let (router, seen) = http_router(false);
     router
@@ -442,7 +441,7 @@ async fn executor_sees_activated_extensions() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_send_unknown_extension_is_silently_ignored() {
     let (router, _) = http_router(false);
     let resp = router
@@ -468,7 +467,7 @@ async fn http_send_unknown_extension_is_silently_ignored() {
 // HTTP streaming send
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_streaming_send_echoes_activated_extension() {
     let (router, _) = streaming_http_router();
     let resp = router
@@ -490,7 +489,7 @@ async fn http_streaming_send_echoes_activated_extension() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn http_streaming_send_missing_skill_id_returns_invalid_params() {
     let (router, seen) = streaming_http_router();
     let resp = router
@@ -505,7 +504,7 @@ async fn http_streaming_send_missing_skill_id_returns_invalid_params() {
     assert!(seen.skill_ids().is_empty(), "executor must not run");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_scoped_send_missing_skill_id_returns_invalid_params() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -539,7 +538,7 @@ fn jsonrpc_call(method: &str, skill_id: Option<serde_json::Value>) -> String {
     .to_string()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_echoes_activated_extension() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -563,7 +562,7 @@ async fn jsonrpc_send_echoes_activated_extension() {
     assert_eq!(seen.skill_ids(), vec![Some("demo".to_string())]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_missing_skill_id_returns_invalid_params() {
     let (router, seen) = http_router(false);
     let resp = router
@@ -580,7 +579,7 @@ async fn jsonrpc_send_missing_skill_id_returns_invalid_params() {
     assert!(seen.skill_ids().is_empty(), "executor must not run");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_streaming_send_missing_skill_id_returns_invalid_params() {
     let (router, seen) = streaming_http_router();
     let resp = router
@@ -625,10 +624,10 @@ mod grpc {
                 seen,
             })
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
-            .into_tonic_router();
+            .grpc_router()
+            .expect("grpc router");
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -659,7 +658,7 @@ mod grpc {
             .map(|v| v.to_str().unwrap().to_string())
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_send_echoes_activated_extension() {
         let seen = Seen::default();
         let mut client = client(seen.clone()).await;
@@ -671,7 +670,7 @@ mod grpc {
         assert_eq!(seen.skill_ids(), vec![Some("demo".to_string())]);
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_streaming_send_echoes_activated_extension() {
         let mut client = client(Seen::default()).await;
         let resp = client
@@ -681,7 +680,7 @@ mod grpc {
         assert_eq!(echo(&resp).as_deref(), Some(SKILL_INVOCATION_PROFILE_V1));
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_send_missing_skill_id_is_invalid_argument() {
         let seen = Seen::default();
         let mut client = client(seen.clone()).await;
@@ -693,7 +692,7 @@ mod grpc {
         assert!(seen.skill_ids().is_empty(), "executor must not run");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_send_required_extension_missing_is_extension_support_required() {
         use tonic_types::StatusExt;
         let seen = Seen::default();
@@ -720,7 +719,7 @@ mod grpc {
     }
 
     /// Every gRPC A2A call enforces the required extension, not only sends.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_required_extension_is_enforced_on_every_operation() {
         use tonic_types::StatusExt;
         let mut client = client_requiring(true, Seen::default()).await;
@@ -744,7 +743,7 @@ mod grpc {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_executor_sees_activated_extensions() {
         let seen = Seen::default();
         let mut client = client(seen.clone()).await;
@@ -758,7 +757,7 @@ mod grpc {
         );
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_streaming_send_missing_skill_id_is_invalid_argument() {
         let seen = Seen::default();
         let mut client = client(seen.clone()).await;
@@ -876,15 +875,15 @@ impl AgentExecutor for ProfileTestExecutor {
     }
 }
 
-fn http_router(required: bool) -> (axum::Router, Seen) {
+fn http_router(required: bool) -> (turul_a2a::A2aHandler, Seen) {
     router_with_card(base_card(vec![skill_invocation_extension(required)], false))
 }
 
-fn streaming_http_router() -> (axum::Router, Seen) {
+fn streaming_http_router() -> (turul_a2a::A2aHandler, Seen) {
     router_with_card(base_card(vec![skill_invocation_extension(false)], true))
 }
 
-fn router_with_card(card: turul_a2a_proto::AgentCard) -> (axum::Router, Seen) {
+fn router_with_card(card: turul_a2a_proto::AgentCard) -> (turul_a2a::A2aHandler, Seen) {
     let seen = Seen::default();
     let router = A2aServer::builder()
         .executor(ProfileTestExecutor {
@@ -894,7 +893,7 @@ fn router_with_card(card: turul_a2a_proto::AgentCard) -> (axum::Router, Seen) {
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("server build should succeed")
-        .into_router();
+        .handler();
     (router, seen)
 }
 
@@ -910,8 +909,8 @@ fn http_post(uri: &str, body: &str, headers: &[(&str, &str)]) -> Request<Body> {
     builder.body(Body::from(body.to_string())).unwrap()
 }
 
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+async fn json_body(resp: turul_http::Response<turul_http::Body>) -> serde_json::Value {
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 

@@ -1,18 +1,17 @@
-//! Request/response conversion between Lambda and axum.
+//! Request/response conversion between Lambda and `turul-http`.
 
-use axum::body::Body;
-use http_body_util::BodyExt;
+use turul_http::Body;
 
 /// Header prefix for authorizer context. Client-supplied headers with this
 /// prefix are stripped (anti-spoofing).
 pub const AUTHORIZER_HEADER_PREFIX: &str = "x-authorizer-";
 
-/// Converts a Lambda HTTP request to an axum request.
+/// Converts a Lambda HTTP request to an `turul-http` request.
 ///
 /// - Strips any client-supplied x-authorizer-* headers (anti-spoofing)
 /// - Injects authorizer context from Lambda requestContext as x-authorizer-* headers
 /// - Preserves all other headers, method, URI, body
-pub fn lambda_to_axum_request(
+pub fn lambda_to_request(
     event: lambda_http::Request,
 ) -> Result<http::Request<Body>, lambda_http::Error> {
     let (mut parts, body) = event.into_parts();
@@ -132,20 +131,19 @@ fn inject_authorizer_header(headers: &mut http::HeaderMap, key: &str, value: &st
     }
 }
 
-/// Converts an axum response to a Lambda HTTP response.
+/// Converts a `turul-http` response to a Lambda HTTP response.
 ///
 /// # Errors
 ///
 /// Returns an error if the response body cannot be read to completion.
-pub async fn axum_to_lambda_response(
+pub async fn response_to_lambda(
     resp: http::Response<Body>,
 ) -> Result<lambda_http::Response<lambda_http::Body>, lambda_http::Error> {
     let (parts, body) = resp.into_parts();
     let body_bytes = body
-        .collect()
+        .collect(usize::MAX)
         .await
-        .map_err(|e| lambda_http::Error::from(format!("Body collect error: {e}")))?
-        .to_bytes();
+        .map_err(|e| lambda_http::Error::from(format!("Body collect error: {e}")))?;
 
     let lambda_body = if body_bytes.is_empty() {
         lambda_http::Body::Empty
@@ -174,7 +172,7 @@ mod tests {
             .body(lambda_http::Body::Text("{}".into()))
             .unwrap();
 
-        let axum_req = lambda_to_axum_request(req).unwrap();
+        let axum_req = lambda_to_request(req).unwrap();
 
         // Forged headers must be stripped
         assert!(
@@ -243,7 +241,7 @@ mod tests {
             "isBase64Encoded": false
         });
 
-        let axum_req = lambda_to_axum_request(lambda_request_from_event(event)).unwrap();
+        let axum_req = lambda_to_request(lambda_request_from_event(event)).unwrap();
         let values = |name: &str| -> Vec<String> {
             axum_req
                 .headers()
@@ -295,7 +293,7 @@ mod tests {
             "isBase64Encoded": false
         });
 
-        let axum_req = lambda_to_axum_request(lambda_request_from_event(event)).unwrap();
+        let axum_req = lambda_to_request(lambda_request_from_event(event)).unwrap();
         let values = |name: &str| -> Vec<String> {
             axum_req
                 .headers()

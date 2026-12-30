@@ -1,0 +1,21 @@
+[package]
+name = "a2a-bench-server"
+description = "In-memory agent that the load harness measures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# The native backend in place of Tokio.
+native = ["turul-rt/native"]
+
+[dependencies]
+async-trait = { workspace = true }
+turul-rt = { workspace = true, features = ["tokio"] }
+turul-a2a = { workspace = true }
+turul-a2a-proto = { workspace = true }
+turul-a2a-types = { workspace = true }
+turul-http = { workspace = true }

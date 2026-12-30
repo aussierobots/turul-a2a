@@ -125,7 +125,7 @@ fn first_artifact_payload(resp: &Value) -> Value {
     serde_json::from_str(text).expect("artifact payload is JSON")
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn critic_smoke() {
     let agent = spawn_agent().await;
     let base = agent.base.clone();

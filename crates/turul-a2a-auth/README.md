@@ -78,6 +78,32 @@ A2aServer::builder()
     .build()?;
 ```
 
+`JwtValidator` comes from `turul-jwt-validator` 0.4; your own requirement on
+that crate must match.
+
+### Crypto backend
+
+The default JWT backend is AWS-LC (feature `aws_lc_rs`). To use RustCrypto
+instead, turn off the default on both crates, because each defaults to AWS-LC:
+
+```toml
+turul-a2a-auth = { version = "0.3", default-features = false, features = ["rust_crypto"] }
+turul-jwt-validator = { version = "0.4", default-features = false, features = ["rust_crypto"] }
+```
+
+This selects the backend for JWTs only; TLS for fetching the JWKS still uses
+AWS-LC.
+
+If your dependencies enable both, `jsonwebtoken` cannot choose between them and
+the first token validation panics. Install one at startup, using the same
+`jsonwebtoken` major version as `turul-jwt-validator` (12):
+
+```rust
+jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER
+    .install_default()
+    .expect("no other provider installed yet");
+```
+
 JWKS is fetched and cached by `JwtValidator`. The middleware extracts
 the principal from the configured claim (default `sub`) and rejects
 empty/whitespace values.

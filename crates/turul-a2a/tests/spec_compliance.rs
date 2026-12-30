@@ -43,7 +43,7 @@
 //!   (HTTP, AIP-193) or `error.data` (JSON-RPC 2.0) — spec §5.4,
 //!   §9.5, §11.6.
 //!
-//! The tests stand up a single `A2aServer` router via `into_router()`
+//! The tests stand up a single `A2aServer` handler
 //! so the compliance harness is hermetic — no external ports, no
 //! wiremock. Push-notification *delivery* wire mechanics are out of
 //! scope here and are covered by `push_dispatcher_server_tests.rs`;
@@ -54,10 +54,9 @@ mod common;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -133,13 +132,13 @@ impl AgentExecutor for ComplianceAgent {
     }
 }
 
-fn compliance_router() -> axum::Router {
+fn compliance_router() -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(ComplianceAgent)
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("server build")
-        .into_router()
+        .handler()
 }
 
 fn http_send_body(message_id: &str, text: &str) -> String {
@@ -154,7 +153,7 @@ fn http_send_body(message_id: &str, text: &str) -> String {
 }
 
 async fn http_call(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<String>,
@@ -172,7 +171,7 @@ async fn http_call(
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
     (status, headers, json)
 }
@@ -188,7 +187,7 @@ fn jsonrpc_body(method: &str, params: serde_json::Value, id: i64) -> String {
 }
 
 async fn jsonrpc_call(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     method: &str,
     params: serde_json::Value,
     id: i64,
@@ -265,7 +264,7 @@ fn assert_has_error_info(json: &serde_json::Value, slot: ErrorSlot, expected_rea
 // Discovery: Agent Card (public) + Extended Agent Card (auth-gated)
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn public_agent_card_is_served_unauthenticated() {
     let router = compliance_router();
     let (status, _, card) =
@@ -282,7 +281,7 @@ async fn public_agent_card_is_served_unauthenticated() {
     assert_eq!(caps.get("streaming"), Some(&serde_json::Value::Bool(true)));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_returns_executor_supplied_card() {
     let router = compliance_router();
     let (status, _, card) = http_call(router, Method::GET, "/extendedAgentCard", None).await;
@@ -300,7 +299,7 @@ async fn extended_agent_card_returns_executor_supplied_card() {
 // SendMessage
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_http_returns_task_with_required_fields() {
     let router = compliance_router();
     let (status, _, resp) = http_call(
@@ -329,7 +328,7 @@ async fn send_message_http_returns_task_with_required_fields() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_message_jsonrpc_returns_same_shape_as_http() {
     let router = compliance_router();
     let resp = jsonrpc_call(
@@ -362,7 +361,7 @@ async fn send_message_jsonrpc_returns_same_shape_as_http() {
 // GetTask
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_http_and_jsonrpc_both_return_the_same_task() {
     let router = compliance_router();
 
@@ -405,7 +404,7 @@ async fn get_task_http_and_jsonrpc_both_return_the_same_task() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn get_task_not_found_maps_to_404_and_minus_32001() {
     let router = compliance_router();
 
@@ -439,7 +438,7 @@ async fn get_task_not_found_maps_to_404_and_minus_32001() {
 // ListTasks
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn list_tasks_http_carries_required_pagination_fields() {
     let router = compliance_router();
     let (_, _, sent) = http_call(
@@ -466,7 +465,7 @@ async fn list_tasks_http_carries_required_pagination_fields() {
 // CancelTask
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_terminal_task_returns_400_and_task_not_cancelable_error() {
     let router = compliance_router();
     // ComplianceAgent drives tasks to COMPLETED synchronously, so
@@ -511,7 +510,7 @@ async fn cancel_terminal_task_returns_400_and_task_not_cancelable_error() {
     assert_has_error_info(&jrpc, ErrorSlot::JsonRpcData, "TASK_NOT_CANCELABLE");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_nonexistent_task_is_task_not_found() {
     let router = compliance_router();
     let (status, _, err) = http_call(router, Method::POST, "/tasks/ghost:cancel", None).await;
@@ -526,7 +525,7 @@ async fn cancel_nonexistent_task_is_task_not_found() {
 // ListTaskPushNotificationConfigs / DeleteTaskPushNotificationConfig.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_crud_roundtrip_over_jsonrpc() {
     let router = compliance_router();
     let (_, _, send_resp) = http_call(
@@ -625,7 +624,7 @@ async fn push_config_crud_roundtrip_over_jsonrpc() {
     assert!(configs.is_empty());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_available_over_jsonrpc() {
     let router = compliance_router();
     let resp = jsonrpc_call(router, "GetExtendedAgentCard", serde_json::json!({}), 77).await;
@@ -640,7 +639,7 @@ async fn extended_agent_card_available_over_jsonrpc() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn subscribe_to_task_terminal_returns_unsupported_operation() {
     // Per A2A spec §3.1.6: subscribing to an already-terminal task
     // MUST return UnsupportedOperationError.
@@ -672,7 +671,7 @@ async fn subscribe_to_task_terminal_returns_unsupported_operation() {
     assert_has_error_info(&err, ErrorSlot::HttpDetails, "UNSUPPORTED_OPERATION");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_crud_roundtrip_over_http() {
     let router = compliance_router();
     let (_, _, send_resp) = http_call(
@@ -774,7 +773,7 @@ async fn push_config_crud_roundtrip_over_http() {
 // ---------------------------------------------------------------------------
 
 #[cfg(not(feature = "compat-v03"))]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn a2a_version_missing_rejected_with_400_strict() {
     let router = compliance_router();
     let req = Request::builder()
@@ -789,13 +788,13 @@ async fn a2a_version_missing_rejected_with_400_strict() {
         400,
         "default (strict) build MUST reject missing A2A-Version with 400"
     );
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_has_error_info(&body, ErrorSlot::HttpDetails, "VERSION_NOT_SUPPORTED");
 }
 
 #[cfg(feature = "compat-v03")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn a2a_version_missing_accepted_under_compat_v03() {
     let router = compliance_router();
     let req = Request::builder()
@@ -812,7 +811,7 @@ async fn a2a_version_missing_accepted_under_compat_v03() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn a2a_version_unsupported_value_always_rejected() {
     let router = compliance_router();
     let req = Request::builder()
@@ -829,7 +828,7 @@ async fn a2a_version_unsupported_value_always_rejected() {
         "unsupported A2A-Version must always be rejected with 400 \
          regardless of compat feature"
     );
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_has_error_info(&body, ErrorSlot::HttpDetails, "VERSION_NOT_SUPPORTED");
 }
@@ -842,7 +841,7 @@ async fn a2a_version_unsupported_value_always_rejected() {
 // Found) per JSON-RPC 2.0.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_unknown_method_returns_method_not_found() {
     let router = compliance_router();
     let resp = jsonrpc_call(router, "NonExistentMethod", serde_json::json!({}), 1).await;
@@ -964,13 +963,13 @@ fn skill_security_card(description: &str) -> turul_a2a_proto::AgentCard {
     }
 }
 
-fn skill_security_compliance_router() -> axum::Router {
+fn skill_security_compliance_router() -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(SkillSecurityRoundtripExecutor)
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("skill-security round-trip server build")
-        .into_router()
+        .handler()
 }
 
 /// Canonicalize a JSON `skills[0].securityRequirements` array so
@@ -999,7 +998,7 @@ fn skill_requirements_of(card: &serde_json::Value) -> serde_json::Value {
     )
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn agent_card_with_skill_level_security_roundtrips_via_all_card_paths() {
     let router = skill_security_compliance_router();
 
@@ -1065,16 +1064,16 @@ mod skill_security_grpc_roundtrip {
 
     /// One server: the HTTP router, and gRPC served on the returned
     /// address.
-    async fn spawn_grpc() -> (axum::Router, SocketAddr, JoinHandle<()>) {
+    async fn spawn_grpc() -> (turul_a2a::A2aHandler, SocketAddr, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local_addr");
         let server = A2aServer::builder()
             .executor(SkillSecurityRoundtripExecutor)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("server build");
-        let (http_router, grpc_router) = server.into_routers();
+        let (http_router, grpc_router) =
+            (server.handler(), server.grpc_router().expect("grpc router"));
         let handle = tokio::spawn(async move {
             let _ = grpc_router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -1086,7 +1085,7 @@ mod skill_security_grpc_roundtrip {
 
     /// gRPC `A2AService.GetExtendedAgentCard` arm of the extended-card
     /// skill-requirements round-trip parity check.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn extended_card_skill_requirements_roundtrip_over_grpc() {
         let (http_router, addr, _handle) = spawn_grpc().await;
         let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
@@ -1124,7 +1123,7 @@ mod skill_security_grpc_roundtrip {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_list_tasks_returns_paginated_result() {
     let router = compliance_router();
     let _ = http_call(
@@ -1150,7 +1149,7 @@ async fn jsonrpc_list_tasks_returns_paginated_result() {
 // - First event is a Task (spec §3.1.5)
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn send_streaming_message_returns_text_event_stream() {
     let router = compliance_router();
     let req = Request::builder()
@@ -1194,7 +1193,7 @@ async fn send_streaming_message_returns_text_event_stream() {
 /// (https://protobuf.dev/programming-guides/json/). Every response that
 /// carries a status timestamp uses that form: send, GetTask on both
 /// bindings, and the stream's snapshot and status updates.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn status_timestamps_are_rfc3339_with_z() {
     fn assert_z(ts: &serde_json::Value, what: &str) {
         let s = ts
@@ -1297,7 +1296,7 @@ mod grpc_parity {
     /// One compliance `A2aServer` serving HTTP + JSON-RPC (the returned
     /// router) and gRPC (on the returned address) over one shared
     /// state. The caller holds the join handle for the test's lifetime.
-    async fn dual_transport_harness() -> (axum::Router, SocketAddr, JoinHandle<()>) {
+    async fn dual_transport_harness() -> (turul_a2a::A2aHandler, SocketAddr, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind ephemeral port");
@@ -1305,10 +1304,10 @@ mod grpc_parity {
         let server = A2aServer::builder()
             .executor(ComplianceAgent)
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .expect("compliance server");
-        let (http_router, grpc_router) = server.into_routers();
+        let (http_router, grpc_router) =
+            (server.handler(), server.grpc_router().expect("grpc router"));
         let handle = tokio::spawn(async move {
             let _ = grpc_router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -1320,7 +1319,7 @@ mod grpc_parity {
 
     /// Same task written via HTTP must be readable via gRPC.
     /// Proves the storage layer sits below the transport adapters.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn http_write_is_visible_via_grpc_get_task() {
         let (router, grpc_addr, _guard) = dual_transport_harness().await;
 
@@ -1357,7 +1356,7 @@ mod grpc_parity {
 
     /// `TaskNotFound` surfaces the same `reason` + `domain` across
     /// all three transports.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn task_not_found_error_parity_http_jsonrpc_grpc() {
         let (router, grpc_addr, _guard) = dual_transport_harness().await;
 
@@ -1401,7 +1400,7 @@ mod grpc_parity {
 
     /// Terminal-subscribe: `UnsupportedOperation` surfaces with the
     /// same `UNSUPPORTED_OPERATION` reason on every transport.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn terminal_subscribe_error_parity_http_jsonrpc_grpc() {
         let (router, grpc_addr, _guard) = dual_transport_harness().await;
 
@@ -1455,7 +1454,7 @@ mod grpc_parity {
 
     /// Cancel of a terminal task: `TaskNotCancelable` surfaces with the
     /// spec §5.4 code on every transport — 400, -32002, FAILED_PRECONDITION.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn task_not_cancelable_error_parity_http_jsonrpc_grpc() {
         let (router, grpc_addr, _guard) = dual_transport_harness().await;
         let (status, _, body) = http_call(
@@ -1525,7 +1524,7 @@ mod grpc_parity {
 
     /// Spec §3.6.2 / §10.2: the server validates `a2a-version` metadata;
     /// an unsupported version is `VersionNotSupportedError`.
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_unsupported_a2a_version_is_version_not_supported() {
         let (_router, grpc_addr, _guard) = dual_transport_harness().await;
         let err = grpc_get_task_with_version(grpc_addr, Some("2.0"))
@@ -1536,7 +1535,7 @@ mod grpc_parity {
 
     /// Spec §3.6: patch numbers are not considered — `1.0.1` is `1.0`, and
     /// the call reaches the handler (here: TaskNotFound).
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_patch_version_reaches_handler() {
         let (_router, grpc_addr, _guard) = dual_transport_harness().await;
         let err = grpc_get_task_with_version(grpc_addr, Some("1.0.1"))
@@ -1548,7 +1547,7 @@ mod grpc_parity {
     /// Spec §3.6.2: an absent version means 0.3, which the strict build
     /// does not serve.
     #[cfg(not(feature = "compat-v03"))]
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_missing_a2a_version_is_version_not_supported_strict() {
         let (_router, grpc_addr, _guard) = dual_transport_harness().await;
         let err = grpc_get_task_with_version(grpc_addr, None)

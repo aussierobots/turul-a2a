@@ -126,7 +126,7 @@ impl AgentExecutor for DurableEchoExecutor {
     }
 }
 
-#[tokio::main]
+#[turul_rt::main(backend = "tokio")]
 async fn main() -> Result<(), lambda_http::Error> {
     tracing_subscriber::fmt()
         .with_env_filter(

@@ -167,7 +167,7 @@ is implied by `grpc` alone):
   Off by default. Enabling `grpc` alone does NOT pull in `tonic-health`.
 
 MSRV MUST NOT rise for this change. tonic's current MSRV is compatible
-with the workspace's 1.85 pin; if a future tonic release raises the
+with the workspace `rust-version`; if a future tonic release raises the
 floor, that's a separate workspace-level decision — this ADR MUST NOT
 pre-raise MSRV for a feature that is off by default.
 
@@ -849,3 +849,7 @@ theirs. Opt-in is the correct posture for both.
 - 2026-10-22 — §2.5: ownership of the gRPC column moved to `A2aError::grpc_status` (`wire::errors::GRPC_*`), per ADR-004; this ADR's table is a restatement, not a second source of truth. The claim that A2A publishes no gRPC table is withdrawn — v1.0.1 §5.4 does. §2.4: the gRPC layer now validates `a2a-version` metadata on `A2AService` calls before auth; missing, empty, `0.3` or unsupported values are rejected with FAILED_PRECONDITION / VERSION_NOT_SUPPORTED regardless of `compat-v03`; health and reflection are exempt.
 - 2026-10-22 — §2.3 item 6: a storage error after a stream opened ends it with one error item encoded per binding — HTTP+SSE an AIP-193 `{"error": …}` frame, JSON-RPC an error response with the request id, gRPC a `Status` — instead of closing the SSE streams silently.
 - 2026-10-22 — Send-target resolution: a follow-up to a SUBMITTED or WORKING task is `UnsupportedOperation` (was `InvalidRequest`), consistent with the in-flight-executor refusal; accepting such messages is optional in the spec.
+- 2026-12-29 — §2.2: the MSRV note refers to the workspace `rust-version` instead of a stale number. No contract change.
+- 2026-12-29 — `A2aServer::into_tonic_router` and `into_routers` are replaced by `grpc_router()` and `handler()` over one shared server state. The auth stack on gRPC is unchanged.
+- 2026-12-29 — Streams on every transport end when graceful shutdown begins; the subscriber subscribes again elsewhere (ADR-034).
+- **2026-12-29** — `A2aServer::grpc_router` returns a `Result`: it is refused without a current Tokio runtime (ADR-034 §9).

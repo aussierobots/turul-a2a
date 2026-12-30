@@ -180,7 +180,7 @@ async fn upstream_send(upstream: &MockServer) -> (Option<String>, Value) {
     (header, serde_json::from_slice(&sends[0].body).unwrap())
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn delegate_reemits_upstream_artifacts_in_a_spec_response() {
     let upstream = mock_upstream().await;
     let delegate = spawn_delegate(&upstream).await;
@@ -238,7 +238,7 @@ fn skill_targeted(message_id: &str) -> Value {
     })
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn delegate_advertises_the_profile_the_upstream_advertises() {
     let upstream = mock_upstream().await;
     let delegate = spawn_delegate(&upstream).await;
@@ -255,7 +255,7 @@ async fn delegate_advertises_the_profile_the_upstream_advertises() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn delegate_forwards_the_callers_profile_activation_upstream() {
     let upstream = mock_upstream().await;
     let delegate = spawn_delegate(&upstream).await;
@@ -280,7 +280,7 @@ async fn delegate_forwards_the_callers_profile_activation_upstream() {
 
 /// Routing metadata without the caller's activation header: the delegate
 /// forwards the metadata but activates nothing upstream.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn delegate_does_not_activate_upstream_without_caller_activation() {
     let upstream = mock_upstream().await;
     let delegate = spawn_delegate(&upstream).await;

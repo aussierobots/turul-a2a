@@ -77,7 +77,7 @@ impl AuthFailureKind {
     }
 }
 
-/// Middleware errors produce HTTP responses directly via the Tower layer.
+/// Middleware errors produce HTTP responses directly before any handler runs.
 /// These never become A2aError variants or JSON-RPC error objects.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

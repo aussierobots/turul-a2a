@@ -1,95 +1,29 @@
-//! Tower middleware layer for transport-level auth.
+//! Transport-level authentication.
 //!
-//! Intercepts raw HTTP requests BEFORE axum dispatch.
+//! Runs before routing, on the request's headers.
 //! Auth failures produce HTTP 401/403 directly — never JSON-RPC errors.
 
-use std::sync::Arc;
-use std::task::{Context, Poll};
-
-use axum::body::Body;
-use http::{Request, Response};
-use tower::{Layer, Service};
+use ::http::{HeaderMap, StatusCode};
+use turul_http::{Body, Response};
 
 use super::context::RequestContext;
 use super::error::MiddlewareError;
 use super::stack::MiddlewareStack;
 
-/// Tower Layer that wraps a service with auth middleware.
-#[derive(Clone)]
-pub struct AuthLayer {
-    stack: Arc<MiddlewareStack>,
-}
-
-impl AuthLayer {
-    /// Creates a layer that runs `stack` before each request.
-    pub fn new(stack: Arc<MiddlewareStack>) -> Self {
-        Self { stack }
+/// The context of the request, authenticated by `stack`, or the response that refuses it.
+pub(crate) async fn authenticate(
+    stack: &MiddlewareStack,
+    path: &str,
+    headers: HeaderMap,
+) -> Result<RequestContext, Box<Response<Body>>> {
+    let mut ctx = RequestContext::from_headers(headers);
+    // Public paths and a server without middleware leave the caller anonymous.
+    if super::is_bypass_path(path) || stack.is_empty() {
+        return Ok(ctx);
     }
-}
-
-impl<S> Layer<S> for AuthLayer {
-    type Service = AuthService<S>;
-
-    fn layer(&self, inner: S) -> Self::Service {
-        AuthService {
-            inner,
-            stack: self.stack.clone(),
-        }
-    }
-}
-
-/// Tower Service that runs auth middleware before the inner service.
-#[derive(Clone)]
-pub struct AuthService<S> {
-    inner: S,
-    stack: Arc<MiddlewareStack>,
-}
-
-impl<S> Service<Request<Body>> for AuthService<S>
-where
-    S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
-    S::Future: Send,
-{
-    type Response = Response<Body>;
-    type Error = S::Error;
-    type Future = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
-    >;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(cx)
-    }
-
-    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
-        let stack = self.stack.clone();
-        let mut inner = self.inner.clone();
-
-        Box::pin(async move {
-            let path = req.uri().path().to_string();
-            let headers = req.headers().clone();
-
-            // Public paths or no-middleware short-circuit: install an
-            // anonymous context and pass through.
-            if super::is_bypass_path(&path) || stack.is_empty() {
-                req.extensions_mut()
-                    .insert(RequestContext::from_headers(headers));
-                return inner.call(req).await;
-            }
-
-            // Run middleware stack against a fresh context.
-            let mut ctx = RequestContext::from_headers(headers);
-            match stack.before_request(&mut ctx).await {
-                Ok(()) => {
-                    // Auth passed — inject context into request extensions
-                    req.extensions_mut().insert(ctx);
-                    inner.call(req).await
-                }
-                Err(err) => {
-                    // Auth failed — return the error directly, never reach handler
-                    Ok(middleware_error_to_response(&err, &path))
-                }
-            }
-        })
+    match stack.before_request(&mut ctx).await {
+        Ok(()) => Ok(ctx),
+        Err(err) => Err(Box::new(middleware_error_to_response(&err, path))),
     }
 }
 
@@ -109,8 +43,8 @@ where
 /// - `Internal` is not auth-failure and uses the fixed `INTERNAL_ERROR`
 ///   kind.
 fn middleware_error_to_response(err: &MiddlewareError, path: &str) -> Response<Body> {
-    let status = axum::http::StatusCode::from_u16(err.http_status())
-        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let status =
+        StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
 
     let body = if crate::jsonrpc::is_jsonrpc_path(path) {
         err.jsonrpc_body()

@@ -13,7 +13,7 @@
 //! [`turul_a2a_proto::TaskPushNotificationConfig`] into a
 //! [`PushTarget`] — wrapping credentials + token in [`Secret`] and
 //! preserving the authentication scheme verbatim. It then spawns one
-//! tokio task per (event, config) pair, each invoking the
+//! task per (event, config) pair, each invoking the
 //! [`PushDeliveryWorker`] to claim and POST.
 //!
 //! The framework-committed terminal paths (CancelTask force-commit,
@@ -28,7 +28,7 @@
 //! terminal row is still non-terminal. The dispatcher logs a warning
 //! and returns; the row stays expired and non-terminal on storage.
 //! The server's reclaim-and-redispatch sweep loop (see
-//! [`crate::server::A2aServer::run`]) enumerates such rows via
+//! [`crate::server::A2aServerBuilder::build`]) enumerates such rows via
 //! [`crate::push::A2aPushDeliveryStore::list_reclaimable_claims`]
 //! and drives each through [`PushDispatcher::redispatch_one`]. Each
 //! redispatch re-claims atomically (the stored row is expired and
@@ -46,6 +46,7 @@ use url::Url;
 use crate::push::claim::ReclaimableClaim;
 use crate::push::delivery::{DeliveryReport, DeliveryTargetLookup, PushDeliveryWorker, PushTarget};
 use crate::push::secret::Secret;
+use crate::server::Service;
 use crate::storage::{A2aPushNotificationStorage, A2aTaskStorage};
 use crate::streaming::StreamEvent;
 
@@ -62,6 +63,7 @@ pub struct PushDispatcher {
     worker: Arc<PushDeliveryWorker>,
     push_storage: Arc<dyn A2aPushNotificationStorage>,
     task_storage: Arc<dyn A2aTaskStorage>,
+    service: Service,
 }
 
 impl PushDispatcher {
@@ -74,6 +76,7 @@ impl PushDispatcher {
         worker: Arc<PushDeliveryWorker>,
         push_storage: Arc<dyn A2aPushNotificationStorage>,
         task_storage: Arc<dyn A2aTaskStorage>,
+        service: Service,
     ) -> Self {
         let worker = if worker.target_lookup.is_some() {
             worker
@@ -92,6 +95,7 @@ impl PushDispatcher {
             worker,
             push_storage,
             task_storage,
+            service,
         }
     }
 
@@ -100,7 +104,7 @@ impl PushDispatcher {
     /// The caller provides the `(sequence, event)` pairs returned by the
     /// atomic store, plus the final task snapshot that will serve as the
     /// POST payload. The dispatcher filters for dispatch-eligible events
-    /// (terminal `StatusUpdate`) and spawns one delivery tokio task per
+    /// (terminal `StatusUpdate`) and spawns one delivery task per
     /// (event, config) pair so a slow receiver for one config cannot
     /// hold up deliveries to other configs on the same task.
     ///
@@ -135,7 +139,7 @@ impl PushDispatcher {
         };
 
         let self_clone = self.clone();
-        tokio::spawn(async move {
+        self.service.spawn(async move {
             let _ = self_clone
                 .run_fanout(tenant, owner, task_id, task, terminal_seqs)
                 .await;
@@ -203,10 +207,9 @@ impl PushDispatcher {
                 let page = 'retry: {
                     for attempt in 0..LIST_MAX_ATTEMPTS {
                         if attempt > 0 {
-                            tokio::time::sleep(
-                                backoffs[(attempt as usize).min(backoffs.len() - 1)],
-                            )
-                            .await;
+                            self.service
+                                .sleep(backoffs[(attempt as usize).min(backoffs.len() - 1)])
+                                .await;
                         }
                         match self
                             .push_storage
@@ -276,7 +279,7 @@ impl PushDispatcher {
 
             // Fan out per config, awaiting each task so the marker
             // isn't deleted until every per-config deliver has returned.
-            let mut join_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+            let mut join_handles: Vec<turul_rt_core::JoinHandle<()>> = Vec::new();
             for cfg in &configs {
                 let Some(target) = PushTarget::from_config(&tenant, &owner, &task_id, *seq, cfg)
                 else {
@@ -288,7 +291,7 @@ impl PushDispatcher {
                 let log_task = target.task_id.clone();
                 let log_cfg = target.config_id.clone();
                 let log_seq = target.event_sequence;
-                join_handles.push(tokio::spawn(async move {
+                join_handles.push(self.service.spawn(async move {
                     let report = worker.deliver(&target, &payload).await;
                     if matches!(report, DeliveryReport::TransientStoreError) {
                         tracing::warn!(

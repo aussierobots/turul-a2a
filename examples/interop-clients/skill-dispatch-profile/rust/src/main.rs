@@ -14,7 +14,10 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+use std::sync::Arc;
 use turul_a2a_client::prelude::*;
+use turul_http::{TcpConnector, hyper::Client};
+use turul_rt::net::Net;
 
 const DEFAULT_AGENT_BASE_URL: &str = "http://localhost:3015";
 
@@ -28,7 +31,7 @@ const META_SKILL_ID: &str = "a2a.skillId";
 /// Reserved metadata key holding the structured parameter object.
 const META_SKILL_PARAMS: &str = "a2a.skillParams";
 
-#[tokio::main]
+#[turul_rt::main]
 async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
@@ -48,7 +51,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // `discover` fetches /.well-known/agent-card.json. We then re-create
     // the client with the extensions header activated so every subsequent
     // request advertises the profile.
-    let discovered = A2aClient::discover(&base_url).await?;
+    let http = Arc::new(
+        Client::builder()
+            .connector(TcpConnector::new(Net::current()?))
+            .build()?,
+    );
+    let discovered = A2aClient::discover(&base_url, http.clone()).await?;
     if let Some(card) = discovered.agent_card() {
         println!("agent: {} v{}", card.name, card.version);
         let extension_uris: Vec<&str> = card
@@ -59,7 +67,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("advertised extensions: {extension_uris:?}");
     }
 
-    let client = A2aClient::new(&base_url).with_extensions([SKILL_INVOCATION_PROFILE_V1]);
+    let client =
+        A2aClient::new(&base_url, http.clone()).with_extensions([SKILL_INVOCATION_PROFILE_V1]);
 
     // Call 1: echo_loud → {"shouted": "HELLO"}.
     invoke_skill(

@@ -30,12 +30,16 @@ pub const TENANT_METADATA: &str = "x-tenant-id";
 /// RPC into the shared core handler layer.
 pub struct GrpcService {
     pub(crate) state: AppState,
+    pub(crate) _scope: Option<std::sync::Arc<turul_rt_core::TaskScope>>,
 }
 
 impl GrpcService {
     /// Creates a service that dispatches every RPC into the shared core handlers using `state`.
     pub fn new(state: AppState) -> Self {
-        Self { state }
+        Self {
+            state,
+            _scope: None,
+        }
     }
 }
 
@@ -160,8 +164,7 @@ impl pb::grpc::A2aService for GrpcService {
         let value =
             router::core_send_message(self.state.clone(), &tenant, &owner, claims, &echoed, body)
                 .await
-                .map_err(a2a_to_status)?
-                .0;
+                .map_err(a2a_to_status)?;
 
         let response: pb::SendMessageResponse =
             serde_json::from_value(value).map_err(internal_from_json)?;
@@ -191,8 +194,7 @@ impl pb::grpc::A2aService for GrpcService {
             history_length,
         )
         .await
-        .map_err(a2a_to_status)?
-        .0;
+        .map_err(a2a_to_status)?;
 
         let task: pb::Task = serde_json::from_value(value).map_err(internal_from_json)?;
         Ok(Response::new(task))
@@ -214,8 +216,7 @@ impl pb::grpc::A2aService for GrpcService {
 
         let value = router::core_list_tasks(self.state.clone(), &tenant, &owner, &query)
             .await
-            .map_err(a2a_to_status)?
-            .0;
+            .map_err(a2a_to_status)?;
 
         let response: pb::ListTasksResponse =
             serde_json::from_value(value).map_err(internal_from_json)?;
@@ -236,8 +237,7 @@ impl pb::grpc::A2aService for GrpcService {
 
         let value = router::core_cancel_task(self.state.clone(), &tenant, &owner, &task_id)
             .await
-            .map_err(a2a_to_status)?
-            .0;
+            .map_err(a2a_to_status)?;
 
         let task: pb::Task = serde_json::from_value(value).map_err(internal_from_json)?;
         Ok(Response::new(task))
@@ -264,8 +264,7 @@ impl pb::grpc::A2aService for GrpcService {
         let value =
             router::core_create_push_config(self.state.clone(), &tenant, &owner, &task_id, body)
                 .await
-                .map_err(a2a_to_status)?
-                .0;
+                .map_err(a2a_to_status)?;
 
         let config: pb::TaskPushNotificationConfig =
             serde_json::from_value(value).map_err(internal_from_json)?;
@@ -286,8 +285,7 @@ impl pb::grpc::A2aService for GrpcService {
         let value =
             router::core_get_push_config(self.state.clone(), &tenant, &owner, &task_id, &config_id)
                 .await
-                .map_err(a2a_to_status)?
-                .0;
+                .map_err(a2a_to_status)?;
 
         let config: pb::TaskPushNotificationConfig =
             serde_json::from_value(value).map_err(internal_from_json)?;
@@ -313,8 +311,7 @@ impl pb::grpc::A2aService for GrpcService {
         let value =
             router::core_list_push_configs(self.state.clone(), &tenant, &owner, &task_id, &query)
                 .await
-                .map_err(a2a_to_status)?
-                .0;
+                .map_err(a2a_to_status)?;
 
         // core returns {"configs": [...], "nextPageToken": "..."} — reshape
         // into the proto response (which uses `configs` + `next_page_token`

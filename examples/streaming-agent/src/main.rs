@@ -3,15 +3,17 @@
 
 use streaming_agent::StreamingExecutor;
 use turul_a2a::A2aServer;
+use turul_rt::net::Net;
 
-#[tokio::main]
+#[turul_rt::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
     let server = A2aServer::builder()
         .executor(StreamingExecutor { delay_ms: 100 })
-        .bind(([0, 0, 0, 0], 3002))
         .build()?;
+    let listener = Net::current()?.bind(([0, 0, 0, 0], 3002).into()).await?;
+    let mut server = server.serve(listener)?;
 
     println!("Streaming Agent listening on http://0.0.0.0:3002");
     println!("Agent card: http://localhost:3002/.well-known/agent-card.json");
@@ -28,6 +30,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  curl --no-buffer http://localhost:3002/tasks/TASK_ID:subscribe \\");
     println!("    -H 'a2a-version: 1.0'");
 
-    server.run().await?;
-    Ok(())
+    Err(server.failed().await.into())
 }

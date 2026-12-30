@@ -7,13 +7,14 @@
 //! `application/a2a-agent-card+json` (the AI Catalog agent card type) to a
 //! client that names that type.
 
+mod common;
+
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Request, StatusCode};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -61,14 +62,14 @@ impl AgentExecutor for CardAgent {
     }
 }
 
-fn card_router(description: &'static str, max_age: Option<Duration>) -> axum::Router {
+fn card_router(description: &'static str, max_age: Option<Duration>) -> turul_a2a::A2aHandler {
     let mut builder = A2aServer::builder()
         .executor(CardAgent { description })
         .storage(InMemoryA2aStorage::new());
     if let Some(max_age) = max_age {
         builder = builder.agent_card_max_age(max_age);
     }
-    builder.build().expect("server build").into_router()
+    builder.build().expect("server build").handler()
 }
 
 struct Reply {
@@ -88,7 +89,7 @@ impl Reply {
     }
 }
 
-async fn get(router: &axum::Router, uri: &str, headers: &[(&str, &str)]) -> Reply {
+async fn get(router: &turul_a2a::A2aHandler, uri: &str, headers: &[(&str, &str)]) -> Reply {
     let mut req = Request::get(uri).header("A2A-Version", "1.0");
     for (name, value) in headers {
         req = req.header(*name, *value);
@@ -100,13 +101,7 @@ async fn get(router: &axum::Router, uri: &str, headers: &[(&str, &str)]) -> Repl
         .unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap().to_vec();
     Reply {
         status,
         headers,
@@ -114,7 +109,7 @@ async fn get(router: &axum::Router, uri: &str, headers: &[(&str, &str)]) -> Repl
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_card_carries_cache_control_and_etag() {
     let router = card_router("one", None);
     let reply = get(&router, CARD, &[]).await;
@@ -139,7 +134,7 @@ async fn well_known_card_carries_cache_control_and_etag() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn matching_if_none_match_is_not_modified() {
     let router = card_router("one", None);
     let etag = get(&router, CARD, &[]).await.header(http::header::ETAG);
@@ -165,14 +160,14 @@ async fn matching_if_none_match_is_not_modified() {
     assert_eq!(reply.status, StatusCode::OK);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn max_age_is_configurable() {
     let router = card_router("one", Some(Duration::from_secs(60)));
     let reply = get(&router, CARD, &[]).await;
     assert_eq!(reply.header(http::header::CACHE_CONTROL), "max-age=60");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_card_media_type_follows_accept() {
     let router = card_router("one", None);
     for (accept, expected) in [
@@ -202,7 +197,7 @@ async fn well_known_card_media_type_follows_accept() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_card_is_private_and_keeps_the_a2a_types() {
     let router = card_router("one", None);
     let reply = get(
@@ -228,7 +223,7 @@ async fn extended_card_is_private_and_keeps_the_a2a_types() {
     assert!(reply.header(http::header::VARY).contains("Accept"));
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn an_error_on_the_card_url_never_takes_the_card_type() {
     let router = card_router("one", None);
     let req = Request::post(CARD)

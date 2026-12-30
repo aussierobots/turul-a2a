@@ -25,25 +25,26 @@ in-memory = []
 # a2a-sdk >=0.3,<0.4. Opt-in: enables method normalization, root POST
 # route, optional A2A-Version header.
 compat-v03 = []
-sqlite = ["sqlx"]
-postgres = ["sqlx"]
-dynamodb = ["aws-config", "aws-sdk-dynamodb"]
+sqlite = ["sqlx", "tokio/rt", "tokio/time"]
+postgres = ["sqlx", "tokio/rt", "tokio/time"]
+dynamodb = ["aws-config", "aws-sdk-dynamodb", "tokio/rt", "tokio/time"]
 # gRPC transport. Off by default — HTTP+JSON adopters pay zero
 # tonic weight. Enabling this transitively activates turul-a2a-proto/grpc
 # and pulls in the tonic runtime + ErrorInfo support.
-grpc = ["dep:tonic", "dep:tonic-prost", "dep:tonic-types", "turul-a2a-proto/grpc"]
+grpc = ["dep:tower", "dep:tonic", "dep:tonic-prost", "dep:tonic-types", "turul-a2a-proto/grpc", "dep:tokio-stream", "tokio/rt"]
 # Optional sub-features on top of `grpc`.
 # Enabling `grpc` alone does NOT pull in either of these.
 grpc-reflection = ["grpc", "dep:tonic-reflection"]
 grpc-health = ["grpc", "dep:tonic-health"]
 
 [dependencies]
+turul-rt-core = { workspace = true }
 turul-a2a-types = { workspace = true }
 turul-a2a-proto = { workspace = true }
 turul-rpc = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros"] }
 chrono = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
@@ -51,19 +52,19 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
-axum = { workspace = true }
-tower = { workspace = true }
+turul-http = { workspace = true, features = ["hyper", "tls"] }
+turul-sse = { workspace = true, features = ["stream"] }
+tower = { workspace = true, optional = true }
+percent-encoding = { workspace = true }
+serde_urlencoded = { workspace = true }
 http = { workspace = true }
 futures = { workspace = true }
-tokio-stream = { workspace = true }
-tokio-util = { workspace = true }
+indexmap = { workspace = true }
+event-listener = { workspace = true }
+tokio-stream = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
 aws-sdk-dynamodb = { workspace = true, optional = true }
-# Push delivery worker: outbound HTTP client.
-reqwest = { workspace = true }
-# Push delivery worker: classify TLS handshake failures as permanent.
-rustls = { workspace = true }
 # Retry jitter (push delivery).
 rand = { workspace = true }
 # gRPC transport; optional — activated by `grpc` feature.
@@ -74,14 +75,21 @@ tonic-reflection = { workspace = true, optional = true }
 tonic-health = { workspace = true, optional = true }
 
 [dev-dependencies]
+tokio-stream = { workspace = true, features = ["net"] }
+turul-http = { workspace = true, features = ["hyper"] }
+turul-rt = { workspace = true, features = ["native", "tokio"] }
+turul-rt-native = { workspace = true }
+turul-rt-tokio = { workspace = true, features = ["test-util"] }
 sqlx = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 turul-a2a-client = { workspace = true }
 turul-a2a-auth = { workspace = true }
 secrecy = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { workspace = true }
 # Structured-event capture for observability-contract tests.
 tracing-subscriber = { workspace = true }
 # Mock HTTP server for push-delivery integration tests.

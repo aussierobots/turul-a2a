@@ -189,8 +189,8 @@ pub fn response_header_value(activated: &HashSet<String>) -> Option<String> {
 /// (response), in the lowercase form gRPC metadata requires.
 pub use turul_a2a_types::wire::protocol::EXTENSIONS_PARAM as A2A_EXTENSIONS_HEADER;
 
-/// Convenience: extract the activated set from an axum `HeaderMap`.
-pub fn activated_from_headers(headers: &axum::http::HeaderMap) -> HashSet<String> {
+/// Convenience: extract the activated set from a `HeaderMap`.
+pub fn activated_from_headers(headers: &::http::HeaderMap) -> HashSet<String> {
     let raw = headers
         .get(A2A_EXTENSIONS_HEADER)
         .and_then(|v| v.to_str().ok());

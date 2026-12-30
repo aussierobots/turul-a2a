@@ -65,8 +65,14 @@ async fn build_stack() -> (
         cfg,
         None,
         "stream-recovery-test".into(),
+        push_transport(),
     ));
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, task_storage));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        task_storage,
+        crate::test_service(),
+    ));
     (storage, dispatcher, delivery)
 }
 
@@ -224,7 +230,7 @@ async fn receiver(posts: u64) -> MockServer {
 
 // ---------- Release-gate tests ----------
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_success_path_fires_one_post_and_no_batch_failures() {
     // a valid INSERT triggers redispatch; dispatcher
     // fans out to the registered config; exactly one POST fires; no
@@ -259,7 +265,7 @@ async fn stream_success_path_fires_one_post_and_no_batch_failures() {
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_deleted_task_returns_success_and_deletes_marker() {
     // Task deleted between marker write and stream delivery → delete
     // marker, return success (NO BatchItemFailure).
@@ -304,7 +310,7 @@ async fn stream_deleted_task_returns_success_and_deletes_marker() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_transient_storage_error_surfaces_batch_item_failure() {
     // transient storage error → BatchItemFailure
     // identified by the record's SequenceNumber.
@@ -418,9 +424,15 @@ async fn stream_transient_storage_error_surfaces_batch_item_failure() {
         cfg,
         None,
         "flaky-test".into(),
+        push_transport(),
     ));
     let push_storage: Arc<dyn A2aPushNotificationStorage> = storage.clone();
-    let dispatcher = Arc::new(PushDispatcher::new(worker, push_storage, flaky));
+    let dispatcher = Arc::new(PushDispatcher::new(
+        worker,
+        push_storage,
+        flaky,
+        crate::test_service(),
+    ));
 
     let handler = LambdaStreamRecoveryHandler::new(dispatcher);
     let event = event_with_records(vec![make_insert_record(
@@ -444,7 +456,7 @@ async fn stream_transient_storage_error_surfaces_batch_item_failure() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_unparseable_new_image_surfaces_batch_item_failure() {
     // malformed NEW_IMAGE → BatchItemFailure.
     let (_storage, dispatcher, _delivery) = build_stack().await;
@@ -459,7 +471,7 @@ async fn stream_unparseable_new_image_surfaces_batch_item_failure() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_non_insert_records_are_skipped() {
     // MODIFY / REMOVE records are skipped silently.
     let mock = receiver(0).await;
@@ -488,7 +500,7 @@ async fn stream_non_insert_records_are_skipped() {
     assert_eq!(mock.received_requests().await.unwrap().len(), 0);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_duplicate_inserts_produce_exactly_one_post() {
     // Duplicate stream records for the same (tenant, task_id,
     // event_sequence) — claim fencing yields exactly one POST.
@@ -522,7 +534,7 @@ async fn stream_duplicate_inserts_produce_exactly_one_post() {
     drop(mock);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn stream_and_scheduler_racing_on_one_marker_post_once() {
     // The stream worker and the scheduled sweep pick up the same
     // marker at the same moment. Claim fencing lets exactly one of them
@@ -556,4 +568,17 @@ async fn stream_and_scheduler_racing_on_one_marker_post_once() {
     assert!(!marker_present(&delivery, &task_id, seq).await);
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
     drop(mock);
+}
+
+/// A push transport on the current runtime; the test receivers speak plain HTTP.
+fn push_transport() -> turul_a2a::push::PushTransport {
+    let provider =
+        std::sync::Arc::new(turul_http::tls::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = turul_http::tls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(turul_http::tls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let net = turul_rt::net::Net::current().expect("a runtime");
+    turul_a2a::push::PushTransport::new(net, std::sync::Arc::new(tls)).expect("transport")
 }

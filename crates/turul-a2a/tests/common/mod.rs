@@ -10,9 +10,9 @@
 
 use std::time::Duration;
 
-use axum::body::Body;
 use http_body_util::BodyExt;
 use serde_json::Value;
+use turul_http::Body;
 
 /// What an SSE body delivered within the wait.
 #[derive(Debug)]
@@ -169,4 +169,29 @@ pub fn with_a2a_version(mut req: tonic::Request<()>) -> Result<tonic::Request<()
         tonic::metadata::MetadataValue::from_static(protocol::VERSION),
     );
     Ok(req)
+}
+
+/// A service whose scope stays open for the life of the test process.
+#[allow(dead_code)]
+pub fn service() -> turul_a2a::server::Service {
+    let (scope, service) = turul_a2a::server::Service::on(turul_rt_core::RuntimeHandle::current());
+    std::mem::forget(scope);
+    service
+}
+
+mod oneshot;
+#[allow(unused_imports)]
+pub use oneshot::Oneshot;
+
+/// A push transport on the current runtime; the test receivers speak plain HTTP.
+pub fn push_transport() -> turul_a2a::push::PushTransport {
+    let provider =
+        std::sync::Arc::new(turul_http::tls::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = turul_http::tls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(turul_http::tls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let net = turul_rt::net::Net::current().expect("a runtime");
+    turul_a2a::push::PushTransport::new(net, std::sync::Arc::new(tls)).expect("transport")
 }

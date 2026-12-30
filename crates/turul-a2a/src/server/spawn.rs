@@ -2,13 +2,12 @@
 //!
 //! Single entry point `spawn_tracked_executor` that:
 //!
-//! 1. Builds an [`InFlightHandle`] with a placeholder JoinHandle so the
-//!    executor body can capture `Arc<InFlightHandle>` via its EventSink.
+//! 1. Builds an [`InFlightHandle`] so the executor body can capture
+//!    `Arc<InFlightHandle>` via its EventSink.
 //! 2. Registers the handle in [`InFlightRegistry`] before the executor
 //!    runs, so the `:cancel` handler on this instance sees the live
 //!    task immediately.
-//! 3. Spawns the executor body on a tokio task and installs its real
-//!    JoinHandle via [`InFlightHandle::set_spawned`].
+//! 3. Spawns the executor body in the handle's own scope.
 //! 4. Spawns a supervisor task that awaits the executor JoinHandle and
 //!    owns a [`SupervisorSentinel`] drop-guard. The sentinel removes
 //!    the registry entry and aborts a still-live executor on every
@@ -42,15 +41,17 @@
 //! `A2aAtomicStore::update_task_status_with_events`, regardless of
 //! whether the executor used the sink directly or mutated `&mut Task`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
 use turul_a2a_types::{Artifact, Message, Task, TaskState};
+use turul_rt_core::{CancellationToken, TaskClass};
 
 use crate::error::A2aError;
 use crate::event_sink::EventSink;
 use crate::executor::{AgentExecutor, ExecutionContext};
+use crate::server::Service;
 use crate::server::in_flight::{InFlightHandle, InFlightKey, InFlightRegistry, SupervisorSentinel};
 use crate::storage::{A2aAtomicStore, A2aCancellationSupervisor, A2aTaskStorage};
 use crate::streaming::TaskEventBroker;
@@ -78,6 +79,8 @@ pub struct SpawnDeps {
     /// sink constructed here so executor-emitted terminal status
     /// commits fan out to registered push configs.
     pub push_dispatcher: Option<Arc<crate::push::PushDispatcher>>,
+    /// Runtime and scope the executor and its supervisor run on.
+    pub service: Service,
 }
 
 /// Per-spawn scope: identifies the task whose executor we are spawning
@@ -153,6 +156,28 @@ pub(crate) struct SpawnResult {
     pub cancellation: CancellationToken,
 }
 
+/// The executor's own answer for this message, else the server's default.
+fn executor_class(
+    executor: &dyn AgentExecutor,
+    message: &Message,
+    default: TaskClass,
+) -> TaskClass {
+    // Adopter code, run after the turn is committed: a panic here must not strand the task.
+    let asked =
+        catch_unwind(AssertUnwindSafe(|| executor.task_class(message))).unwrap_or_else(|_| {
+            tracing::error!("task_class panicked");
+            None
+        });
+    match asked {
+        Some(class @ (TaskClass::User | TaskClass::Cpu)) => class,
+        Some(refused) => {
+            tracing::warn!(?refused, used = ?default, "an executor runs as User or Cpu");
+            default
+        }
+        None => default,
+    }
+}
+
 /// Spawn the executor on a tracked handle.
 ///
 /// Fails with `A2aError::Internal` if an in-flight entry already exists
@@ -167,22 +192,19 @@ pub(crate) fn spawn_tracked_executor(
     deps: SpawnDeps,
     scope: SpawnScope,
     lease_clearer: Option<Arc<dyn A2aCancellationSupervisor>>,
+    default_class: TaskClass,
 ) -> Result<SpawnResult, A2aError> {
     let key: InFlightKey = (scope.tenant.clone(), scope.task_id.clone());
 
+    // Asked first: nothing is registered yet for it to leave behind.
+    let class = executor_class(&*deps.executor, &scope.message, default_class);
     let cancellation = CancellationToken::new();
     let (yielded_tx, yielded_rx) = oneshot::channel::<Task>();
-
-    // Placeholder JoinHandle — replaced below once the real executor
-    // task is spawned. The noop finishes immediately; we don't await
-    // it, we just use it as a valid JoinHandle to satisfy the current
-    // `InFlightHandle::new` contract until `set_spawned` overwrites.
-    let placeholder_jh = tokio::spawn(async {});
 
     let handle = Arc::new(InFlightHandle::new(
         cancellation.clone(),
         yielded_tx,
-        placeholder_jh,
+        deps.service.clone(),
     ));
 
     handle.set_identity(scope.owner.clone(), scope.context_id.clone());
@@ -215,11 +237,9 @@ pub(crate) fn spawn_tracked_executor(
     let exec_cancellation = cancellation.clone();
     let exec_sink = sink.clone();
 
-    let executor_jh = tokio::spawn(async move {
+    let executor_jh = handle.spawn_in(class, async move {
         run_executor_for_existing_task(exec_deps, exec_scope, exec_sink, exec_cancellation).await;
     });
-
-    handle.set_spawned(executor_jh);
 
     // Supervisor: holds the sentinel that removes the registry entry
     // and aborts a still-live executor on every exit path.
@@ -229,10 +249,9 @@ pub(crate) fn spawn_tracked_executor(
     let sup_sink = sink;
     let lease_tenant = key.0.clone();
     let lease_task_id = key.1.clone();
-    tokio::spawn(async move {
+    deps.service.spawn(async move {
         let _sentinel = SupervisorSentinel::new(sup_registry, sup_key, sup_handle.clone());
-        if let Some(jh) = sup_handle.take_spawned()
-            && let Err(e) = jh.await
+        if let Err(e) = executor_jh.await
             && e.is_panic()
         {
             let outcome = if sup_sink.is_closed() {
@@ -307,11 +326,10 @@ pub(crate) fn spawn_tracked_executor(
 pub async fn run_queued_executor_job(deps: SpawnDeps, scope: SpawnScope) {
     let cancellation = CancellationToken::new();
     let (yielded_tx, _yielded_rx) = oneshot::channel::<Task>();
-    let placeholder_jh = tokio::spawn(async {});
     let in_flight_handle = Arc::new(InFlightHandle::new(
         cancellation.clone(),
         yielded_tx,
-        placeholder_jh,
+        deps.service.clone(),
     ));
     let sink = EventSink::new(
         scope.tenant.clone(),
@@ -329,7 +347,7 @@ pub async fn run_queued_executor_job(deps: SpawnDeps, scope: SpawnScope) {
 
 /// Run the executor body for an already-created task.
 ///
-/// Shared by the tokio-spawn path (`spawn_tracked_executor`) and the
+/// Shared by the local spawn path (`spawn_tracked_executor`) and the
 /// SQS-dispatch path (`LambdaA2aHandler::handle_sqs`) so both share the
 /// same load → execute → post-execute-detection flow. The caller owns
 /// constructing `sink` and `cancellation`; this function loads the
@@ -558,10 +576,63 @@ pub(crate) async fn commit_post_execute(
     }
 }
 
-fn agent_text(text: &str) -> Message {
+pub(crate) fn agent_text(text: &str) -> Message {
     Message::new(
         uuid::Uuid::now_v7().to_string(),
         turul_a2a_types::Role::Agent,
         vec![turul_a2a_types::Part::text(text.to_string())],
     )
+}
+
+#[cfg(test)]
+mod class_tests {
+    use async_trait::async_trait;
+    use turul_a2a_types::Part;
+
+    use super::*;
+
+    struct Answers(Option<TaskClass>);
+
+    #[async_trait]
+    impl AgentExecutor for Answers {
+        async fn execute(
+            &self,
+            _task: &mut Task,
+            _message: &Message,
+            _ctx: &ExecutionContext,
+        ) -> Result<(), A2aError> {
+            Ok(())
+        }
+
+        fn task_class(&self, _message: &Message) -> Option<TaskClass> {
+            self.0
+        }
+
+        fn agent_card(&self) -> turul_a2a_proto::AgentCard {
+            turul_a2a_proto::AgentCard::default()
+        }
+    }
+
+    #[test]
+    fn the_executors_answer_wins_over_the_applications() {
+        let message = Message::new("m", turul_a2a_types::Role::User, vec![Part::text("x")]);
+        let chosen = |answer, default| executor_class(&Answers(answer), &message, default);
+        assert_eq!(
+            chosen(Some(TaskClass::Cpu), TaskClass::User),
+            TaskClass::Cpu
+        );
+        assert_eq!(
+            chosen(Some(TaskClass::User), TaskClass::Cpu),
+            TaskClass::User
+        );
+        assert_eq!(chosen(None, TaskClass::Cpu), TaskClass::Cpu);
+        assert_eq!(
+            chosen(Some(TaskClass::Control), TaskClass::Cpu),
+            TaskClass::Cpu
+        );
+        assert_eq!(
+            chosen(Some(TaskClass::Blocking), TaskClass::User),
+            TaskClass::User
+        );
+    }
 }

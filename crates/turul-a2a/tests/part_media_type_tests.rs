@@ -7,11 +7,10 @@
 mod common;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -47,13 +46,13 @@ impl AgentExecutor for ImageAgent {
     }
 }
 
-fn router() -> axum::Router {
+fn router() -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(ImageAgent)
         .storage(InMemoryA2aStorage::new())
         .build()
         .expect("server")
-        .into_router()
+        .handler()
 }
 
 fn message(media_type: Option<&str>) -> Value {
@@ -64,7 +63,7 @@ fn message(media_type: Option<&str>) -> Value {
     json!({"messageId": "m1", "role": "ROLE_USER", "parts": [part]})
 }
 
-async fn post(router: axum::Router, path: &str, body: Value) -> (u16, Vec<u8>) {
+async fn post(router: turul_a2a::A2aHandler, path: &str, body: Value) -> (u16, Vec<u8>) {
     let req = Request::post(path)
         .header("a2a-version", "1.0")
         .header("content-type", "application/json")
@@ -74,27 +73,22 @@ async fn post(router: axum::Router, path: &str, body: Value) -> (u16, Vec<u8>) {
     let status = resp.status().as_u16();
     (
         status,
-        resp.into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec(),
+        resp.into_body().collect(usize::MAX).await.unwrap().to_vec(),
     )
 }
 
-async fn task_count(router: axum::Router) -> usize {
+async fn task_count(router: turul_a2a::A2aHandler) -> usize {
     let req = Request::get("/tasks")
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let body: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        serde_json::from_slice(&resp.into_body().collect(usize::MAX).await.unwrap()).unwrap();
     body["tasks"].as_array().map_or(0, Vec::len)
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn unsupported_part_media_type_is_refused_before_any_task_exists() {
     for path in ["/message:send", "/message:stream"] {
         let router = router();
@@ -126,7 +120,7 @@ async fn unsupported_part_media_type_is_refused_before_any_task_exists() {
     assert_eq!(task_count(router).await, 0, "JSON-RPC: nothing persisted");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn accepted_wildcard_and_untyped_parts_pass() {
     for media_type in [Some("image/png"), Some("text/plain; charset=utf-8"), None] {
         let (status, body) = post(
@@ -145,7 +139,7 @@ async fn accepted_wildcard_and_untyped_parts_pass() {
 }
 
 #[cfg(feature = "grpc")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn grpc_send_refuses_unsupported_part_media_type() {
     use tonic_types::StatusExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -153,10 +147,10 @@ async fn grpc_send_refuses_unsupported_part_media_type() {
     let grpc = A2aServer::builder()
         .executor(ImageAgent)
         .storage(InMemoryA2aStorage::new())
-        .bind(([127, 0, 0, 1], 0))
         .build()
         .unwrap()
-        .into_tonic_router();
+        .grpc_router()
+        .expect("grpc router");
     tokio::spawn(async move {
         let _ = grpc
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))

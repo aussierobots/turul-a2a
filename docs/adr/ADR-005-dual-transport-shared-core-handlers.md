@@ -28,3 +28,4 @@ Transport-layer rejections that happen before dispatch (`A2A-Version` not suppor
 ## Revision log
 
 - **2026-10-22** — `POST /tasks/{id}:subscribe` accepted alongside `GET`. Transport-layer `A2A-Version` / Content-Type rejections on the JSON-RPC endpoint are JSON-RPC error envelopes (HTTP 200, `id: null`) instead of HTTP+JSON error bodies.
+- 2026-12-29 — Both transports are served by one request handler on `turul-http`, not by Axum routes; task paths are matched by the handler itself. The shared core handlers return JSON values. The route table is pinned by `tests/routes_tests.rs`.

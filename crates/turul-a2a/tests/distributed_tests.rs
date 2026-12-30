@@ -6,18 +6,19 @@
 //! cancellation of a live executor is covered in `cancellation_tests.rs`;
 //! cross-instance streaming in `d3_streaming_tests.rs`.
 
+mod common;
+
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::card_builder::AgentCardBuilder;
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
 use turul_a2a::middleware::MiddlewareStack;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a::streaming::TaskEventBroker;
 use turul_a2a_types::{Message, Task};
@@ -51,7 +52,7 @@ impl AgentExecutor for TestExecutor {
 
 /// Create two router instances sharing the SAME storage backend.
 /// Each has its own event broker (simulating separate processes).
-fn two_instances() -> (axum::Router, axum::Router) {
+fn two_instances() -> (turul_a2a::A2aHandler, turul_a2a::A2aHandler) {
     let shared_storage = InMemoryA2aStorage::new();
 
     let state_a = AppState {
@@ -67,6 +68,7 @@ fn two_instances() -> (axum::Router, axum::Router) {
         cancellation_supervisor: Arc::new(shared_storage.clone()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
 
@@ -83,10 +85,14 @@ fn two_instances() -> (axum::Router, axum::Router) {
         cancellation_supervisor: Arc::new(shared_storage),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     };
 
-    (build_router(state_a), build_router(state_b))
+    (
+        turul_a2a::A2aHandler::new(state_a),
+        turul_a2a::A2aHandler::new(state_b),
+    )
 }
 
 fn send_body(id: &str) -> String {
@@ -94,10 +100,13 @@ fn send_body(id: &str) -> String {
         .to_string()
 }
 
-async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_json::Value) {
+async fn json_response(
+    router: turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> (u16, serde_json::Value) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&body).unwrap_or_default())
 }
 
@@ -105,7 +114,7 @@ async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_
 // Create on A, fetch on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_on_a_fetch_on_b() {
     let (router_a, router_b) = two_instances();
 
@@ -136,7 +145,7 @@ async fn create_on_a_fetch_on_b() {
 // Create on A, list on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn create_on_a_list_on_b() {
     let (router_a, router_b) = two_instances();
 
@@ -167,7 +176,7 @@ async fn create_on_a_list_on_b() {
 // Task completed on A is not cancelable on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn cancel_on_b_of_task_completed_on_a_is_not_cancelable() {
     let (router_a, router_b) = two_instances();
 
@@ -194,7 +203,7 @@ async fn cancel_on_b_of_task_completed_on_a_is_not_cancelable() {
 // Tenant isolation across instances
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_isolation_across_instances() {
     let (router_a, router_b) = two_instances();
 
@@ -239,7 +248,7 @@ async fn tenant_isolation_across_instances() {
 // Push config created on A, visible on B
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_across_instances() {
     let (router_a, router_b) = two_instances();
 
@@ -286,7 +295,7 @@ async fn push_config_across_instances() {
 // JSON-RPC on B sees A's data
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_cross_instance() {
     let (router_a, router_b) = two_instances();
 

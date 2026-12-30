@@ -6,6 +6,54 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-29
+
+### Added
+
+- `A2aServer::handler()` gives the server as a `turul_http::Handler`, so an application can wrap it; `A2aServer::serve(listener)` serves it on a listener you bind; `A2aServerBuilder::route(path, handler)` adds your own routes (no authentication or `A2A-Version` check, and protocol paths are refused); `max_request_bytes` and `http_config` set the body and connection limits.
+- Workload classification: the server runs reads, cancels and subscriptions in the runtime's `Control` class and sends in `User`. `AgentExecutor::task_class` and `A2aServerBuilder::executor_class` move compute-heavy executors to `Cpu`. It separates work only on a runtime with workers for those classes.
+- Graceful shutdown: `RunningA2aServer::shutdown` (or `A2aServer::shutdown(grace)` when you host the handler) refuses new messages with HTTP 503 / JSON-RPC -32603 / gRPC UNAVAILABLE (`A2aError::ShuttingDown`), ends open streams, lets executors finish for `shutdown_grace` (30 s), then cancels and aborts the rest and fails their tasks. Tasks waiting on the client are left alone.
+- `turul-a2a-auth` features `aws_lc_rs` (default) and `rust_crypto` select the JWT crypto backend. For RustCrypto, set `default-features = false, features = ["rust_crypto"]` on both `turul-a2a-auth` and your own `turul-jwt-validator` dependency.
+
+### Changed
+
+- **Breaking, server:** Axum is no longer used or exposed. `into_router`, `into_routers` and `into_tonic_router` are replaced by `handler()` and `grpc_router()`. `router::build_router`, `jsonrpc::jsonrpc_dispatch_handler`, `middleware::AuthLayer` and `middleware::TransportComplianceLayer` are removed, and the `router::core_*` functions return `Result<serde_json::Value, A2aError>`. Lambda's `lambda_to_axum_request`, `axum_to_lambda_response` and `NoStreamingLayer` become `lambda_to_request` and `response_to_lambda`.
+- **Behaviour, server:** requests time out after the blocking-send time plus its abort grace plus 10 seconds (45 with the defaults; streams are not cut once their head is sent), and a client that does not read a stream event within 10 seconds is disconnected. A malformed query string is answered with `Invalid query string: …`. A client that disconnects no longer ends the send it started. On Lambda the invocation deadline shortens the blocking-send wait, so the reply arrives before the invocation is stopped.
+- **Behaviour, server:** the HTTP server now limits what `axum::serve` did not: 1024 connections at once (streams included), 30 s each to read request headers, to write, and to finish an unread body, and request bodies of 8 MiB (raised to `max_request_bytes` when that is larger). `http_config` changes these.
+- **Breaking, executors:** `ExecutionContext::cancellation` is `turul_rt_core::CancellationToken` in place of `tokio_util`'s. `is_cancelled` and `cancelled` work as before.
+- **Breaking, custom hosting:** `TaskEventBroker`'s `subscribe`, `notify` and `has_channel` are no longer `async`, `remove` is gone (a task's entry goes with its last subscriber), and `subscribe` returns `TaskEvents` (`changed().await`) in place of a Tokio broadcast receiver.
+- **Breaking, server:** `A2aServerBuilder::build` and the Lambda builder's `build` must be called on a `turul-rt` runtime (`#[turul_rt::main(backend = "tokio")]` for a self-hosted server). The server's executors and background work run on the runtime current at `build`, which must be the one that serves it, and the background work now starts at `build`, so it runs however the server is served. A zero push reclaim sweep or maintenance interval is rejected.
+- **Breaking, serving:** `A2aServerBuilder::bind`, `A2aServer::bind`, `A2aServer::run` and `BoundA2aServer` are removed. Bind a listener yourself and pass it to `A2aServer::serve`.
+- **Breaking, custom hosting:** `AppState` and `SpawnDeps` have a `service: Service` field, `PushDispatcher::new` takes a `Service` as its fourth argument, and `InFlightHandle::new` takes a `Service` in place of a spawned task; start the task with `InFlightHandle::spawn`. `set_spawned` and `take_spawned` are removed. `run_cross_instance_cancel_poller` takes a `Service` after the supervisor, and a `turul_rt_core::CancellationToken` to stop it.
+- **Breaking, push:** `push_delivery_store(store, transport)` and `PushDeliveryWorker::new` take a `PushTransport`, built from your outbound connector and `rustls` client configuration (which certificates are trusted and which crypto provider is used is now yours to choose). `TokioDnsResolver` is now `SystemDnsResolver`. Delivery no longer uses `reqwest`; credentials written into a webhook URL are no longer sent (use the config's `authentication`), `push_read_timeout` now bounds, together with the connect timeout, the whole wait for the response status, and delivery no longer reads `HTTP_PROXY` / `HTTPS_PROXY`: put egress control in the connector you give it.
+- **Breaking, Tokio-only parts:** on the native backend, SQLite, PostgreSQL and DynamoDB storage, `grpc_router()`, the gRPC client, the Lambda handler, the SQS queue and bearer authentication are refused with an error that names the Tokio backend. `A2aServer::grpc_router` and `DynamoDbA2aStorage::from_client` now return a `Result`, and `A2aMiddleware` has a defaulted `check_runtime` that `build()` calls. `turul-a2a` no longer turns on every `tokio` feature: if you relied on that, enable the features you use.
+- **Breaking, client:** `turul-a2a-client` no longer uses `reqwest`. `A2aClient::new` and `A2aClient::discover` take the HTTP transport as a second argument, an `Arc<dyn HttpClient>` from `turul-http`, and run on a `turul-rt` runtime (native, Tokio or WebAssembly). The crate README shows the setup for HTTP, HTTPS and the browser. See ADR-034.
+- **Breaking, client:** a call now times out after 60 seconds (a streaming call until its response head), and a reply or a single stream event may be at most 64 MiB. Change them with `with_timeout` and `with_max_response_bytes`. Redirects are not followed (except on WebAssembly, where `fetch` follows them), proxy environment variables are not read, credentials in the base URL are refused, and a stream event cut off by the end of the stream is dropped.
+- **Client limitation:** no TCP keepalive is set, so a stream on a connection that dies silently waits until you stop it.
+- **Breaking, client errors:** `A2aClientError::Request` holds a `turul_http::HttpError` (match `HttpError::Timeout` instead of calling `is_timeout()`). `Json` is now `Decode`, `Sse` is now `Stream`, and `StreamClosed` is removed.
+- **Breaking, bearer auth:** `turul-a2a-auth` requires `turul-jwt-validator 0.4` (was 0.3). `BearerMiddleware::new` takes that crate's `JwtValidator`, so if you build one, move your own `turul-jwt-validator` requirement to `"0.4"` in the same update. `JwtValidator::with_algorithms` now takes `turul_jwt_validator::Algorithm` instead of the `jsonwebtoken` type.
+- Bearer tokens with an unknown or malformed `crit` header, or with `b64: false`, are rejected. JWKS keys whose `alg` is unsupported or contradicts `kty`/`crv` are skipped.
+- MSRV raised from 1.94 to 1.94.1, which current AWS SDK releases require. Builds on exactly Rust 1.94.0 must update.
+- `turul-a2a-patterns`: `jsonschema 0.60 → 0.68`. Skill schema validation picks up upstream correctness fixes, so some malformed schemas that previously loaded are now rejected.
+
+### Fixed
+
+- On SQLite and PostgreSQL, a task whose events retention had deleted numbered its next event from 1 again. A stream that had already read past that number missed the new events, and their push delivery could be taken as already made.
+- On PostgreSQL, a push config registered while a commit was in progress could be stamped as older than that commit and be delivered its events.
+- Retention left the push configs of deleted tasks behind on the in-memory, SQLite and PostgreSQL stores. They are now removed once no delivery of the task is outstanding.
+- With push delivery enabled, the in-memory store could deadlock when a push config was registered while a task status was being committed.
+- A task stream no longer arms a new poll timer each time an event wakes it.
+- With retention enabled, the in-memory store's cleanup no longer rescans the whole store for each batch it deletes, and no longer holds a write lock for more than 16 rows at a time, and frees expired tasks after releasing it. Other requests run between holds.
+- With retention enabled, the in-memory store kept an event sequence counter for every task it had ever held. The counter is now dropped once the task is deleted, its events have expired and no delivery of it is pending or in progress.
+- A stream whose client disconnected kept polling the event store every two seconds until the task next had an event, and every task that had ever been subscribed to stayed in the in-process broker. Both are released when the subscriber goes; the task and its other subscribers go on.
+
+### Compatibility
+
+- Move every `turul-a2a*` crate you depend on to 0.3 together; 0.2 and 0.3 types do not mix.
+- Executors that do not use the cancellation token need no change. Code that hosts the server on its own Axum application, and every use of `A2aClient`, does.
+- If you set `default-features = false` on `turul-a2a-auth`, which previously had no effect, you must now enable `aws_lc_rs` or `rust_crypto`, even if you only use API keys.
+- An application that enables both the `aws_lc_rs` and `rust_crypto` backends of `jsonwebtoken` must install one at startup, or the first token validation panics. See the `turul-a2a-auth` README. This also affects earlier releases.
+
 ## [0.2.16] — 2026-11-20
 
 ### Added

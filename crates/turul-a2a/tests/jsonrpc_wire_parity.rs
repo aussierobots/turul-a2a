@@ -20,17 +20,18 @@
 //! wrong against the A2A v1.0 normative contract (proto + spec) — not merely
 //! inconvenient for any specific dispatcher implementation.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a_types::{Message, Task};
 
@@ -92,13 +93,14 @@ fn test_state() -> AppState {
         cancellation_supervisor: Arc::new(InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
 
 /// Send `body` to `/jsonrpc` and return (status, raw body bytes, parsed JSON).
 async fn call(body: &str) -> (u16, Vec<u8>, serde_json::Value) {
-    let router = build_router(test_state());
+    let router = turul_a2a::A2aHandler::new(test_state());
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -106,13 +108,7 @@ async fn call(body: &str) -> (u16, Vec<u8>, serde_json::Value) {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap().to_vec();
     let json = if bytes.is_empty() {
         serde_json::Value::Null
     } else {
@@ -125,7 +121,7 @@ async fn call(body: &str) -> (u16, Vec<u8>, serde_json::Value) {
 // id literal preservation
 // ──────────────────────────────────────────────────────────────────────
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn parse_error_emits_literal_id_null() {
     // Parse error per JSON-RPC 2.0 §5.1: id MUST be the literal `null`.
     // RequestId enums that lack a Null variant cannot represent this.
@@ -140,7 +136,7 @@ async fn parse_error_emits_literal_id_null() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn explicit_id_null_is_rejected_as_invalid_request() {
     // 0.1.17+ wire tightening: explicit `id: null` (key present, value null)
     // is rejected as -32600 Invalid Request. Notifications (id key absent)
@@ -165,7 +161,7 @@ async fn explicit_id_null_is_rejected_as_invalid_request() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn id_zero_numeric_is_preserved() {
     // Zero is a valid request id and must not be coerced to null.
     let body_str = r#"{"jsonrpc":"2.0","method":"NoSuchMethod","params":{},"id":0}"#.to_string();
@@ -175,7 +171,7 @@ async fn id_zero_numeric_is_preserved() {
     assert!(raw.contains("\"id\":0"), "raw body must contain \"id\":0");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn id_string_is_preserved() {
     let body_str =
         r#"{"jsonrpc":"2.0","method":"NoSuchMethod","params":{},"id":"abc"}"#.to_string();
@@ -183,7 +179,7 @@ async fn id_string_is_preserved() {
     assert_eq!(body["id"], "abc");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn missing_id_is_notification_returns_204_no_body() {
     // Missing id key (NOT id:null) → notification → 204, empty body.
     let body_str = r#"{"jsonrpc":"2.0","method":"NoSuchMethod","params":{}}"#.to_string();
@@ -196,7 +192,7 @@ async fn missing_id_is_notification_returns_204_no_body() {
 // params shape validation (A2A is stricter than JSON-RPC 2.0)
 // ──────────────────────────────────────────────────────────────────────
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn params_array_returns_invalid_params() {
     // JSON-RPC 2.0 allows positional params; A2A rejects with -32602.
     let body_str = r#"{"jsonrpc":"2.0","method":"GetTask","params":[1,2,3],"id":1}"#.to_string();
@@ -205,7 +201,7 @@ async fn params_array_returns_invalid_params() {
     assert_eq!(body["id"], 1);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn params_scalar_returns_invalid_params() {
     let body_str = r#"{"jsonrpc":"2.0","method":"GetTask","params":5,"id":2}"#.to_string();
     let (_, _, body) = call(&body_str).await;
@@ -213,7 +209,7 @@ async fn params_scalar_returns_invalid_params() {
     assert_eq!(body["id"], 2);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn params_null_and_params_absent_are_envelope_equivalent() {
     // Invariant: at the envelope-validation layer, `params: null` and an
     // absent `params` key produce identical downstream behavior. Both must
@@ -238,7 +234,7 @@ async fn params_null_and_params_absent_are_envelope_equivalent() {
 // error message wording and ErrorInfo envelope
 // ──────────────────────────────────────────────────────────────────────
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn method_not_found_message_is_exactly_method_not_found() {
     // A2A emits "Method not found" with NO method name interpolation.
     // Generic JSON-RPC dispatchers typically emit "Method 'X' not found".
@@ -258,7 +254,7 @@ async fn method_not_found_message_is_exactly_method_not_found() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn a2a_error_envelope_carries_google_rpc_errorinfo() {
     // GetTask on missing id → TaskNotFound → -32001 with ErrorInfo in `data`.
     // GetTaskRequest.id is the required field per proto/a2a.proto §654.

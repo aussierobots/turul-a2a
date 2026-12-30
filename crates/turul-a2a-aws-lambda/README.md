@@ -1,7 +1,7 @@
 # turul-a2a-aws-lambda
 
 AWS Lambda adapter for the `turul-a2a` server framework — a thin wrapper
-over the same `axum::Router` used in binary deployments.
+over the same request handler used in binary deployments.
 
 - Request/response transport (HTTP + JSON-RPC).
 - Streaming (SSE) verified end-to-end via `cargo-lambda`.
@@ -21,7 +21,7 @@ Enable the `dynamodb` feature to propagate DynamoDB support to the
 underlying `turul-a2a` crate:
 
 ```toml
-turul-a2a-aws-lambda = { version = "0.2", features = ["dynamodb"] }
+turul-a2a-aws-lambda = { version = "0.3", features = ["dynamodb"] }
 ```
 
 ## Quick start

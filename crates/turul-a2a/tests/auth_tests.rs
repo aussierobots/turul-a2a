@@ -2,21 +2,22 @@
 //!
 //! Proves auth middleware runs at transport level before handlers / JSON-RPC dispatch.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::AgentExecutor;
 use turul_a2a::middleware::{
     A2aMiddleware, AuthIdentity, MiddlewareError, MiddlewareStack, RequestContext,
 };
-use turul_a2a::router::{AppState, build_router};
+use turul_a2a::router::AppState;
 use turul_a2a::storage::InMemoryA2aStorage;
 use turul_a2a::streaming::TaskEventBroker;
 use turul_a2a_types::{Message, Task};
@@ -151,6 +152,7 @@ fn state_no_auth() -> AppState {
         atomic_store: Arc::new(s),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -170,6 +172,7 @@ fn state_with_auth() -> AppState {
         cancellation_supervisor: std::sync::Arc::new(turul_a2a::storage::InMemoryA2aStorage::new()),
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: None,
     }
 }
@@ -183,33 +186,30 @@ fn jrpc_body(method: &str, id: i64) -> String {
     serde_json::json!({"jsonrpc":"2.0","method":method,"params":{},"id":id}).to_string()
 }
 
-async fn response(router: axum::Router, req: Request<Body>) -> (u16, Vec<u8>) {
+async fn response(router: turul_a2a::A2aHandler, req: Request<Body>) -> (u16, Vec<u8>) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap().to_vec();
     (status, body)
 }
 
-async fn json_response(router: axum::Router, req: Request<Body>) -> (u16, serde_json::Value) {
+async fn json_response(
+    router: turul_a2a::A2aHandler,
+    req: Request<Body>,
+) -> (u16, serde_json::Value) {
     let (status, body) = response(router, req).await;
     let json = serde_json::from_slice(&body).unwrap_or_default();
     (status, json)
 }
 
 async fn response_with_headers(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     req: Request<Body>,
 ) -> (u16, http::HeaderMap, serde_json::Value) {
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = resp.into_body().collect(usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&body).unwrap_or_default();
     (status, headers, json)
 }
@@ -218,9 +218,9 @@ async fn response_with_headers(
 // No middleware = backward compatible anonymous access
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_middleware_allows_all_requests() {
-    let router = build_router(state_no_auth());
+    let router = turul_a2a::A2aHandler::new(state_no_auth());
 
     // /message:send works without auth
     let req = Request::post("/message:send")
@@ -232,9 +232,9 @@ async fn no_middleware_allows_all_requests() {
     assert_eq!(status, 200, "No middleware should allow all requests");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn no_middleware_jsonrpc_works() {
-    let router = build_router(state_no_auth());
+    let router = turul_a2a::A2aHandler::new(state_no_auth());
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -255,9 +255,9 @@ async fn no_middleware_jsonrpc_works() {
 // These test the EXPECTED behavior once the Tower layer exists.
 // Mark as ignored until the layer is wired.
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn auth_middleware_rejects_unauthenticated_http() {
-    let router = build_router(state_with_auth());
+    let router = turul_a2a::A2aHandler::new(state_with_auth());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -268,9 +268,9 @@ async fn auth_middleware_rejects_unauthenticated_http() {
     assert_auth_body(&body, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn auth_middleware_rejects_unauthenticated_jsonrpc() {
-    let router = build_router(state_with_auth());
+    let router = turul_a2a::A2aHandler::new(state_with_auth());
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -281,9 +281,9 @@ async fn auth_middleware_rejects_unauthenticated_jsonrpc() {
     assert_jsonrpc_auth_error(&body, -32040, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_auth_failure_is_application_json_whatever_the_accept() {
-    let router = build_router(state_with_auth());
+    let router = turul_a2a::A2aHandler::new(state_with_auth());
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("accept", "application/a2a+json")
@@ -300,9 +300,9 @@ async fn jsonrpc_auth_failure_is_application_json_whatever_the_accept() {
 /// Under `compat-v03` the root path `/` is a JSON-RPC endpoint, so a v0.3
 /// auth failure there is a JSON-RPC error labelled `application/json`.
 #[cfg(feature = "compat-v03")]
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn v03_root_jsonrpc_auth_failure_is_jsonrpc_envelope() {
-    let router = build_router(state_with_auth());
+    let router = turul_a2a::A2aHandler::new(state_with_auth());
     let req = Request::post("/")
         .header("content-type", "application/json")
         .body(Body::from(jrpc_body("tasks/get", 1)))
@@ -316,9 +316,9 @@ async fn v03_root_jsonrpc_auth_failure_is_jsonrpc_envelope() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn well_known_agent_card_excluded_from_auth() {
-    let router = build_router(state_with_auth());
+    let router = turul_a2a::A2aHandler::new(state_with_auth());
     let req = Request::get("/.well-known/agent-card.json")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -330,12 +330,12 @@ async fn well_known_agent_card_excluded_from_auth() {
     );
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_requires_authenticated_identity() {
     let state = state_with_auth();
 
     // Without auth → 401
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get("/extendedAgentCard")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -344,7 +344,7 @@ async fn extended_agent_card_requires_authenticated_identity() {
     assert_eq!(status, 401, "Extended card without auth should return 401");
 
     // With auth → 200 (gated on is_authenticated, not claims)
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/extendedAgentCard")
         .header("x-test-auth", "any-user")
         .header("a2a-version", "1.0")
@@ -355,7 +355,7 @@ async fn extended_agent_card_requires_authenticated_identity() {
     assert!(body.get("name").is_some());
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_served_to_claims_less_api_key_identity() {
     // API-key auth authenticates without JWT claims; the extended card is
     // gated on authentication, not on the presence of claims.
@@ -368,7 +368,7 @@ async fn extended_agent_card_served_to_claims_less_api_key_identity() {
     let mut state = state_no_auth();
     state.middleware_stack = Arc::new(MiddlewareStack::new(vec![Arc::new(api_key)]));
 
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get("/extendedAgentCard")
         .header("x-api-key", "key-1")
         .header("a2a-version", "1.0")
@@ -379,7 +379,7 @@ async fn extended_agent_card_served_to_claims_less_api_key_identity() {
     assert_eq!(body["name"], "Auth Test Agent (Extended)");
     assert_eq!(body["description"], "claims: none");
 
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get("/extendedAgentCard")
         .header("a2a-version", "1.0")
         .body(Body::empty())
@@ -392,7 +392,7 @@ async fn extended_agent_card_served_to_claims_less_api_key_identity() {
 /// The executor builds the extended card for the authenticated caller:
 /// it receives the claims the auth middleware established, on HTTP and
 /// JSON-RPC alike.
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn extended_agent_card_receives_caller_claims_http_and_jsonrpc() {
     let expected = format!("claims: {}", serde_json::json!({"test": true}));
 
@@ -401,7 +401,7 @@ async fn extended_agent_card_receives_caller_claims_http_and_jsonrpc() {
         .header("a2a-version", "1.0")
         .body(Body::empty())
         .unwrap();
-    let (status, body) = json_response(build_router(state_with_auth()), req).await;
+    let (status, body) = json_response(turul_a2a::A2aHandler::new(state_with_auth()), req).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["description"], expected, "HTTP: {body}");
 
@@ -411,17 +411,17 @@ async fn extended_agent_card_receives_caller_claims_http_and_jsonrpc() {
         .header("content-type", "application/json")
         .body(Body::from(jrpc_body("GetExtendedAgentCard", 9)))
         .unwrap();
-    let (status, body) = json_response(build_router(state_with_auth()), req).await;
+    let (status, body) = json_response(turul_a2a::A2aHandler::new(state_with_auth()), req).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["result"]["description"], expected, "JSON-RPC: {body}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn authenticated_owner_flows_to_storage() {
     let state = state_with_auth();
 
     // Send message with X-Test-Auth: user-123
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("x-test-auth", "user-123")
@@ -433,7 +433,7 @@ async fn authenticated_owner_flows_to_storage() {
     let task_id = body["task"]["id"].as_str().unwrap();
 
     // Same user can see the task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/tasks/{task_id}"))
         .header("x-test-auth", "user-123")
         .header("a2a-version", "1.0")
@@ -443,7 +443,7 @@ async fn authenticated_owner_flows_to_storage() {
     assert_eq!(status, 200, "Owner should see their own task");
 
     // Different user cannot see it
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!("/tasks/{task_id}"))
         .header("x-test-auth", "user-456")
         .header("a2a-version", "1.0")
@@ -453,9 +453,9 @@ async fn authenticated_owner_flows_to_storage() {
     assert_eq!(status, 404, "Different owner should not see the task");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_unauthenticated_is_http_401_with_a_jsonrpc_error() {
-    let router = build_router(state_with_auth());
+    let router = turul_a2a::A2aHandler::new(state_with_auth());
     let req = Request::post("/jsonrpc")
         .header("content-type", "application/json")
         .header("a2a-version", "1.0")
@@ -468,12 +468,12 @@ async fn jsonrpc_unauthenticated_is_http_401_with_a_jsonrpc_error() {
     assert_jsonrpc_auth_error(&body, -32040, "INVALID_TOKEN");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn tenant_plus_auth_scoped_together() {
     let state = state_with_auth();
 
     // Create task under tenant "acme" with user-a
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/acme/message:send")
         .header("content-type", "application/json")
         .header("x-test-auth", "user-a")
@@ -485,7 +485,7 @@ async fn tenant_plus_auth_scoped_together() {
     let task_id = body["task"]["id"].as_str().unwrap();
 
     // user-a under acme can see it
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/acme/tasks/{task_id}"))
         .header("x-test-auth", "user-a")
         .header("a2a-version", "1.0")
@@ -495,7 +495,7 @@ async fn tenant_plus_auth_scoped_together() {
     assert_eq!(status, 200, "Correct tenant + owner should work");
 
     // user-b under acme cannot see it (wrong owner)
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::get(format!("/acme/tasks/{task_id}"))
         .header("x-test-auth", "user-b")
         .header("a2a-version", "1.0")
@@ -505,7 +505,7 @@ async fn tenant_plus_auth_scoped_together() {
     assert_eq!(status, 404, "Wrong owner under correct tenant should 404");
 
     // user-a under different tenant cannot see it (wrong tenant)
-    let router = build_router(state);
+    let router = turul_a2a::A2aHandler::new(state);
     let req = Request::get(format!("/other/tasks/{task_id}"))
         .header("x-test-auth", "user-a")
         .header("a2a-version", "1.0")
@@ -519,12 +519,12 @@ async fn tenant_plus_auth_scoped_together() {
 // Push config owner isolation
 // =========================================================
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn push_config_owner_isolation() {
     let state = state_with_auth();
 
     // user-a creates a task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let req = Request::post("/message:send")
         .header("content-type", "application/json")
         .header("x-test-auth", "user-a")
@@ -535,7 +535,7 @@ async fn push_config_owner_isolation() {
     let task_id = body["task"]["id"].as_str().unwrap();
 
     // user-a creates a push config on their task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let config_body = serde_json::json!({
         "taskId": task_id,
         "url": "https://example.com/hook"
@@ -551,7 +551,7 @@ async fn push_config_owner_isolation() {
     assert_eq!(status, 200, "Owner should create push config on own task");
 
     // user-b cannot create push config on user-a's task
-    let router = build_router(state.clone());
+    let router = turul_a2a::A2aHandler::new(state.clone());
     let config_body2 = serde_json::json!({
         "taskId": task_id,
         "url": "https://evil.com/hook"

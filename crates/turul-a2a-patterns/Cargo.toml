@@ -23,5 +23,7 @@ turul-agent-skills = { workspace = true }
 jsonschema = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+turul-rt = { workspace = true, features = ["tokio"] }
+turul-rt-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 static_assertions = { workspace = true }

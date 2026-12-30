@@ -16,10 +16,9 @@ mod common;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::{Method, Request};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::error::A2aError;
 use turul_a2a::executor::{AgentExecutor, ExecutionContext};
@@ -74,17 +73,17 @@ impl AgentExecutor for ArtifactAgent {
     }
 }
 
-fn router_on(storage: InMemoryA2aStorage) -> axum::Router {
+fn router_on(storage: InMemoryA2aStorage) -> turul_a2a::A2aHandler {
     A2aServer::builder()
         .executor(ArtifactAgent)
         .storage(storage)
         .build()
         .expect("server build")
-        .into_router()
+        .handler()
 }
 
 async fn http_call(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     method: Method,
     uri: &str,
     body: Option<serde_json::Value>,
@@ -104,14 +103,14 @@ async fn http_call(
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
     )
 }
 
-async fn jsonrpc(router: axum::Router, params: serde_json::Value) -> serde_json::Value {
+async fn jsonrpc(router: turul_a2a::A2aHandler, params: serde_json::Value) -> serde_json::Value {
     let body = serde_json::json!({
         "jsonrpc": "2.0", "method": "ListTasks", "params": params, "id": 1,
     });
@@ -121,7 +120,7 @@ async fn jsonrpc(router: axum::Router, params: serde_json::Value) -> serde_json:
 }
 
 /// Send one message over HTTP; returns the completed task.
-async fn send(router: axum::Router, message_id: &str) -> serde_json::Value {
+async fn send(router: turul_a2a::A2aHandler, message_id: &str) -> serde_json::Value {
     let (status, body) = http_call(
         router,
         Method::POST,
@@ -162,7 +161,7 @@ fn status_time(task: &serde_json::Value) -> chrono::DateTime<chrono::Utc> {
 /// task's status time is strictly later. Two back-to-back sends can
 /// otherwise share a timestamp.
 async fn send_after(
-    router: axum::Router,
+    router: turul_a2a::A2aHandler,
     message_id: &str,
     prev: &serde_json::Value,
 ) -> serde_json::Value {
@@ -174,7 +173,7 @@ async fn send_after(
     send(router, message_id).await
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn include_artifacts_http_and_jsonrpc() {
     let router = router_on(InMemoryA2aStorage::new());
     send(router.clone(), "m-ia").await;
@@ -200,7 +199,7 @@ async fn include_artifacts_http_and_jsonrpc() {
     assert_eq!(result["tasks"][0]["artifacts"][0]["artifactId"], "out");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn page_size_out_of_range_is_rejected_http_and_jsonrpc() {
     let router = router_on(InMemoryA2aStorage::new());
     send(router.clone(), "m-ps").await;
@@ -231,7 +230,7 @@ async fn page_size_out_of_range_is_rejected_http_and_jsonrpc() {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn status_timestamp_after_http_and_jsonrpc() {
     let router = router_on(InMemoryA2aStorage::new());
     let first = send(router.clone(), "m-st-1").await;
@@ -277,7 +276,7 @@ async fn status_timestamp_after_http_and_jsonrpc() {
     assert_eq!(status, 400, "{body}");
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_rejects_mistyped_or_unknown_params() {
     let router = router_on(InMemoryA2aStorage::new());
     for params in [
@@ -301,7 +300,7 @@ mod grpc {
 
     /// An HTTP router and a gRPC client over one shared storage.
     async fn dual() -> (
-        axum::Router,
+        turul_a2a::A2aHandler,
         A2aServiceClient<common::VersionedChannel>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -314,7 +313,8 @@ mod grpc {
             .storage(storage)
             .build()
             .expect("grpc build")
-            .into_tonic_router();
+            .grpc_router()
+            .expect("grpc router");
         let handle = tokio::spawn(async move {
             let _ = tonic_router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -343,7 +343,7 @@ mod grpc {
         }
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_honours_include_artifacts() {
         let (router, mut client, _guard) = dual().await;
         send(router, "m-grpc-ia").await;
@@ -370,7 +370,7 @@ mod grpc {
         assert_eq!(page.tasks[0].artifacts[0].artifact_id, "out");
     }
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_page_size_and_status_timestamp_after() {
         let (router, mut client, _guard) = dual().await;
         let first = send(router.clone(), "m-grpc-1").await;

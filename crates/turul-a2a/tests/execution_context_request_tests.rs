@@ -23,10 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Body;
+use common::Oneshot as _;
 use http::Request;
-use http_body_util::BodyExt;
-use tower::ServiceExt;
+use turul_http::Body;
 
 use turul_a2a::durable_executor::{DurableExecutorQueue, QueueError, QueuedExecutorJob};
 use turul_a2a::error::A2aError;
@@ -94,7 +93,7 @@ fn advertised(uri: &str) -> turul_a2a_proto::AgentExtension {
     }
 }
 
-fn router() -> (axum::Router, Observed) {
+fn router() -> (turul_a2a::A2aHandler, Observed) {
     let observed = Observed::default();
     let router = A2aServer::builder()
         .executor(ObservingExecutor {
@@ -103,7 +102,7 @@ fn router() -> (axum::Router, Observed) {
         .storage(InMemoryA2aStorage::new())
         .build()
         .unwrap()
-        .into_router();
+        .handler();
     (router, observed)
 }
 
@@ -156,7 +155,7 @@ fn post_without_activation(uri: &str, body: String) -> Request<Body> {
         .unwrap()
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_delivers_accepted_output_modes_and_request_metadata() {
     let (router, observed) = router();
     let resp = router
@@ -167,7 +166,7 @@ async fn blocking_send_delivers_accepted_output_modes_and_request_metadata() {
     assert_eq!(*observed.lock().unwrap(), vec![expected_inputs()]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn blocking_send_without_inputs_yields_empty_modes_and_no_metadata() {
     let (router, observed) = router();
     let resp = router
@@ -181,7 +180,7 @@ async fn blocking_send_without_inputs_yields_empty_modes_and_no_metadata() {
     assert_eq!(*observed.lock().unwrap(), vec![(vec![], None, vec![])]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn jsonrpc_send_delivers_accepted_output_modes_and_request_metadata() {
     let (router, observed) = router();
     let body = serde_json::json!({
@@ -194,13 +193,13 @@ async fn jsonrpc_send_delivers_accepted_output_modes_and_request_metadata() {
         .oneshot(post("/jsonrpc", body.to_string()))
         .await
         .unwrap();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let bytes = resp.into_body().collect(usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(json.get("result").is_some(), "got {json}");
     assert_eq!(*observed.lock().unwrap(), vec![expected_inputs()]);
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn streaming_send_delivers_accepted_output_modes_and_request_metadata() {
     let (router, observed) = router();
     let resp = router
@@ -213,10 +212,13 @@ async fn streaming_send_delivers_accepted_output_modes_and_request_metadata() {
     assert_eq!(resp.status().as_u16(), 200);
     // The stream closes after the terminal event, so draining it means
     // the executor has run.
-    tokio::time::timeout(Duration::from_secs(10), resp.into_body().collect())
-        .await
-        .expect("stream closes after terminal")
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        resp.into_body().collect(usize::MAX),
+    )
+    .await
+    .expect("stream closes after terminal")
+    .unwrap();
     assert_eq!(*observed.lock().unwrap(), vec![expected_inputs()]);
 }
 
@@ -227,7 +229,7 @@ mod grpc {
     use tokio_stream::wrappers::TcpListenerStream;
     use turul_a2a_proto::grpc::A2aServiceClient;
 
-    #[tokio::test]
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn grpc_send_delivers_accepted_output_modes_and_request_metadata() {
         let observed = Observed::default();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -237,10 +239,10 @@ mod grpc {
                 observed: observed.clone(),
             })
             .storage(InMemoryA2aStorage::new())
-            .bind(([127, 0, 0, 1], 0))
             .build()
             .unwrap()
-            .into_tonic_router();
+            .grpc_router()
+            .expect("grpc router");
         tokio::spawn(async move {
             let _ = router
                 .serve_with_incoming(TcpListenerStream::new(listener))
@@ -305,7 +307,7 @@ impl DurableExecutorQueue for CapturingQueue {
     }
 }
 
-#[tokio::test]
+#[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
 async fn durable_queue_envelope_carries_accepted_output_modes_and_request_metadata() {
     let jobs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let observed = Observed::default();
@@ -327,6 +329,7 @@ async fn durable_queue_envelope_carries_accepted_output_modes_and_request_metada
         cancellation_supervisor: storage,
         push_delivery_store: None,
         push_dispatcher: None,
+        service: common::service(),
         durable_executor_queue: Some(Arc::new(CapturingQueue { jobs: jobs.clone() })),
     };
 
@@ -342,7 +345,7 @@ async fn durable_queue_envelope_carries_accepted_output_modes_and_request_metada
     .await
     .expect("enqueue");
     assert_eq!(
-        response.0.pointer("/task/status/state"),
+        response.pointer("/task/status/state"),
         Some(&serde_json::json!("TASK_STATE_WORKING")),
         "durable path returns the working task"
     );
