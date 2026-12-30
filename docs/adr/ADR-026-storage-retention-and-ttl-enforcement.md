@@ -68,6 +68,8 @@ Deletion is **batched**. A single `cleanup_expired()` call still drains everythi
 
 The backend column names backing the SQL DELETEs are verified against the live schema before the implementing change lands; this ADR does not pin column names because they are an implementation detail of the storage layer, not part of the retention contract.
 
+On in-memory, SQLite and PostgreSQL the same call removes the push configs of a deleted task once no delivery of it is pending or in progress; they are not counted in the returned total.
+
 ### 4. Backend-agnostic retention configuration
 
 A backend-agnostic `RetentionConfig` carries the two TTLs (seconds; `0` = no expiry) plus the `cleanup_batch_size`, and is consumed by the app-driven backends (in-memory, SQLite, PostgreSQL) through a `.with_retention()` builder. SQL and in-memory backends default both TTLs to `0`.
@@ -127,3 +129,4 @@ This is a **patch** bump. At its core this corrects a defect — `cleanup_expire
 - 2026-12-29 — `build()` requires a turul-rt runtime (ADR-034).
 - 2026-12-30 — In-memory sweep bounds what it examines per write-lock hold, not only what it deletes, and yields between holds.
 - 2026-12-30 — In-memory cleanup reclaims event sequence counters that nothing refers to any more.
+- 2026-12-30 — In-memory, SQLite and PostgreSQL remove a deleted task's push configs once nothing of its delivery is outstanding; they were kept for ever.

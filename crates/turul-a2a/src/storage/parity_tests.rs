@@ -5673,3 +5673,73 @@ pub async fn test_delete_task_removes_artifact_records(storage: &dyn A2aTaskStor
         "recreated task must not inherit artifacts from its deleted predecessor"
     );
 }
+
+/// A task's push configs go with it when retention deletes it, unless a
+/// delivery of it is still outstanding. A live task keeps its configs, and
+/// so does another tenant's task of the same id.
+///
+/// Call with a store configured for a 1-second task and event TTL.
+pub async fn test_cleanup_removes_the_push_configs_of_deleted_tasks(
+    atomic: &dyn A2aAtomicStore,
+    events: &dyn A2aEventStore,
+    configs: &dyn A2aPushNotificationStorage,
+    deliveries: &dyn crate::push::A2aPushDeliveryStore,
+) {
+    let done = [("a", "cfg-done"), ("a", "cfg-owed")];
+    let live = [("a", "cfg-live"), ("b", "cfg-done")];
+    for (tenant, id) in done.iter().chain(&live) {
+        atomic
+            .create_task_with_events(tenant, "owner", make_task(id, "ctx-cfg"), vec![])
+            .await
+            .unwrap();
+        configs
+            .create_config(
+                tenant,
+                turul_a2a_proto::TaskPushNotificationConfig {
+                    tenant: (*tenant).into(),
+                    id: "cfg".into(),
+                    task_id: (*id).into(),
+                    url: "https://example.invalid/retention".into(),
+                    token: String::new(),
+                    authentication: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    for (tenant, id) in done {
+        for state in [TaskState::Working, TaskState::Completed] {
+            atomic
+                .update_task_status_with_events(tenant, id, "owner", TaskStatus::new(state), vec![])
+                .await
+                .unwrap();
+        }
+    }
+    deliveries
+        .record_pending_dispatch("a", "owner", "cfg-owed", 1)
+        .await
+        .unwrap();
+
+    let has = |tenant: &'static str, id: &'static str| async move {
+        configs
+            .get_config(tenant, id, "cfg")
+            .await
+            .unwrap()
+            .is_some()
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    events.cleanup_expired().await.unwrap();
+
+    assert!(!has("a", "cfg-done").await, "deleted task's config");
+    assert!(has("a", "cfg-owed").await, "a delivery is still owed");
+    for (tenant, id) in live {
+        assert!(has(tenant, id).await, "{tenant}/{id} is live");
+    }
+
+    deliveries
+        .delete_pending_dispatch("a", "cfg-owed", 1)
+        .await
+        .unwrap();
+    events.cleanup_expired().await.unwrap();
+    assert!(!has("a", "cfg-owed").await, "nothing is owed any more");
+}

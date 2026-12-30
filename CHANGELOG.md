@@ -38,6 +38,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Retention left the push configs of deleted tasks behind on the in-memory, SQLite and PostgreSQL stores. They are now removed once no delivery of the task is outstanding.
 - With push delivery enabled, the in-memory store could deadlock when a push config was registered while a task status was being committed.
 - A task stream no longer arms a new poll timer each time an event wakes it.
 - With retention enabled, the in-memory store's cleanup no longer rescans the whole store for each batch it deletes, and no longer holds a write lock for more than 16 rows at a time, and frees expired tasks after releasing it. Other requests run between holds.

@@ -1431,6 +1431,31 @@ impl A2aEventStore for SqliteA2aStorage {
                     break;
                 }
             }
+
+            // And the push configs of deleted tasks, once no delivery of
+            // them is outstanding. Not counted either.
+            loop {
+                let n = sqlx::query(
+                    "DELETE FROM a2a_push_configs WHERE rowid IN \
+                     (SELECT c.rowid FROM a2a_push_configs c WHERE \
+                        NOT EXISTS (SELECT 1 FROM a2a_tasks t \
+                          WHERE t.tenant = c.tenant AND t.task_id = c.task_id) \
+                        AND NOT EXISTS (SELECT 1 FROM a2a_push_pending_dispatches p \
+                          WHERE p.tenant = c.tenant AND p.task_id = c.task_id) \
+                        AND NOT EXISTS (SELECT 1 FROM a2a_push_deliveries d \
+                          WHERE d.tenant = c.tenant AND d.task_id = c.task_id \
+                          AND d.status IN ('Pending', 'Attempting')) \
+                      LIMIT ?)",
+                )
+                .bind(batch)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?
+                .rows_affected();
+                if n < batch as u64 {
+                    break;
+                }
+            }
         }
 
         Ok(deleted)
@@ -3083,6 +3108,12 @@ mod tests {
     async fn test_cleanup_reaps_terminal_task_past_ttl() {
         let s = storage_with_retention(RetentionConfig::new(1, 0)).await;
         parity_tests::test_cleanup_reaps_terminal_task_past_ttl(&s, &s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_cleanup_removes_the_push_configs_of_deleted_tasks() {
+        let s = storage_with_retention(RetentionConfig::new(1, 1)).await;
+        parity_tests::test_cleanup_removes_the_push_configs_of_deleted_tasks(&s, &s, &s, &s).await;
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]

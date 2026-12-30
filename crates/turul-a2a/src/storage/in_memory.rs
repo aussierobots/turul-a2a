@@ -1,6 +1,6 @@
 //! In-memory storage backend, the default for tests and single-process servers.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::Hash;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -234,33 +234,39 @@ async fn sweep_ordered<K: Ord + Clone, V>(
 }
 
 impl InMemoryA2aStorage {
-    /// Drops the event sequence counter of every task that nothing can refer
-    /// to by number any more: the task is deleted, its events have expired and
-    /// no push delivery of it is pending or in progress. A task that still has
-    /// any of these keeps its counter, so its sequence never goes back.
-    /// Holds the locks for `batch` counters at a time.
-    async fn forget_counters(&self, batch: usize) {
+    /// Drops the entries of `map` whose task nothing can refer to any more:
+    /// the task is deleted and no push delivery of it is pending or in
+    /// progress. With `events_keep`, an entry also stays while the task has
+    /// events. Holds the locks for `batch` entries at a time.
+    async fn forget_orphans<K: Hash + Eq, V>(
+        &self,
+        map: &RwLock<IndexMap<K, V>>,
+        batch: usize,
+        task_of: impl Fn(&K) -> TaskKey,
+        events_keep: bool,
+    ) {
         let mut at = 0;
         let mut end = None;
         loop {
             // In the order the atomic commits take them.
             let tasks = self.tasks.read().await;
-            let mut counters = self.event_counters.write().await;
+            let mut entries = map.write().await;
             let events = self.events.read().await;
             let pending = self.pending_dispatches.read().await;
             let claims = self.push_delivery_claims.read().await;
 
-            let end = end.get_or_insert(counters.len());
+            let end = end.get_or_insert(entries.len());
             for _ in 0..batch {
                 if at >= *end {
                     return;
                 }
-                let Some((key, _)) = counters.get_index(at) else {
+                let Some((key, _)) = entries.get_index(at) else {
                     return;
                 };
-                let (tenant, task_id) = key;
-                let referenced = tasks.contains_key(key)
-                    || events.contains_key(key)
+                let task = task_of(key);
+                let (tenant, task_id) = &task;
+                let referenced = tasks.contains_key(&task)
+                    || events_keep && events.contains_key(&task)
                     || pending
                         .range((tenant.clone(), task_id.clone(), 0)..)
                         .next()
@@ -274,11 +280,11 @@ impl InMemoryA2aStorage {
                 if referenced {
                     at += 1;
                 } else {
-                    counters.swap_remove_index(at);
-                    *end = (*end).min(counters.len());
+                    entries.swap_remove_index(at);
+                    *end = (*end).min(entries.len());
                 }
             }
-            drop((tasks, counters, events, pending, claims));
+            drop((tasks, entries, events, pending, claims));
             yield_now().await;
         }
     }
@@ -306,7 +312,7 @@ async fn yield_now() {
 #[derive(Clone)]
 pub struct InMemoryA2aStorage {
     tasks: Arc<RwLock<IndexMap<TaskKey, StoredTask>>>,
-    push_configs: Arc<RwLock<HashMap<PushConfigKey, StoredPushConfig>>>,
+    push_configs: Arc<RwLock<IndexMap<PushConfigKey, StoredPushConfig>>>,
     events: Arc<RwLock<IndexMap<EventKey, EventLog>>>,
     event_counters: Arc<RwLock<IndexMap<EventKey, u64>>>,
     push_delivery_claims: Arc<RwLock<BTreeMap<PushDeliveryKey, StoredDeliveryClaim>>>,
@@ -348,7 +354,7 @@ impl InMemoryA2aStorage {
     pub fn new() -> Self {
         Self {
             tasks: Arc::new(RwLock::new(IndexMap::new())),
-            push_configs: Arc::new(RwLock::new(HashMap::new())),
+            push_configs: Arc::new(RwLock::new(IndexMap::new())),
             events: Arc::new(RwLock::new(IndexMap::new())),
             event_counters: Arc::new(RwLock::new(IndexMap::new())),
             push_delivery_claims: Arc::new(RwLock::new(BTreeMap::new())),
@@ -990,7 +996,7 @@ impl A2aPushNotificationStorage for InMemoryA2aStorage {
             task_id.to_string(),
             config_id.to_string(),
         );
-        self.push_configs.write().await.remove(&key);
+        self.push_configs.write().await.swap_remove(&key);
         Ok(()) // Idempotent
     }
 
@@ -1151,8 +1157,14 @@ impl A2aEventStore for InMemoryA2aStorage {
             .await;
         }
 
-        // Not counted: a counter is bookkeeping, not a stored row.
-        self.forget_counters(batch).await;
+        // Neither is counted: they are bookkeeping and sub-records of tasks.
+        self.forget_orphans(&self.event_counters, batch, TaskKey::clone, true)
+            .await;
+        if task_ttl_seconds > 0 {
+            let task_of = |(tenant, task_id, _): &PushConfigKey| (tenant.clone(), task_id.clone());
+            self.forget_orphans(&self.push_configs, batch, task_of, false)
+                .await;
+        }
 
         Ok(removed)
     }
@@ -2151,6 +2163,12 @@ mod tests {
     async fn test_cleanup_reaps_terminal_task_past_ttl() {
         let s = storage().with_retention(RetentionConfig::new(1, 0));
         parity_tests::test_cleanup_reaps_terminal_task_past_ttl(&s, &s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_cleanup_removes_the_push_configs_of_deleted_tasks() {
+        let s = storage().with_retention(RetentionConfig::new(1, 1));
+        parity_tests::test_cleanup_removes_the_push_configs_of_deleted_tasks(&s, &s, &s, &s).await;
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
