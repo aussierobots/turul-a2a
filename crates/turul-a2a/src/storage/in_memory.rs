@@ -2172,6 +2172,12 @@ mod tests {
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_sequence_continues_after_a_retained_tasks_events_expire() {
+        let s = storage().with_retention(RetentionConfig::new(0, 1));
+        parity_tests::test_sequence_continues_after_a_retained_tasks_events_expire(&s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
     async fn test_cleanup_reaps_only_terminal_tasks() {
         let s = storage().with_retention(RetentionConfig::new(1, 1));
         parity_tests::test_cleanup_reaps_only_terminal_tasks(&s, &s, &s).await;

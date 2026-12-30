@@ -350,6 +350,28 @@ impl SqliteA2aStorage {
     }
 }
 
+/// The last sequence number a task has used: that of its newest stored event,
+/// or the one recorded on the task where retention has since deleted events.
+async fn latest_sequence_of<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    tenant: &str,
+    task_id: &str,
+) -> Result<i64, A2aStorageError> {
+    let row: (i64,) = sqlx::query_as(
+        "SELECT MAX(
+             COALESCE((SELECT MAX(event_sequence) FROM a2a_task_events
+                       WHERE tenant = ?1 AND task_id = ?2), 0),
+             COALESCE((SELECT latest_event_sequence FROM a2a_tasks
+                       WHERE tenant = ?1 AND task_id = ?2), 0))",
+    )
+    .bind(tenant)
+    .bind(task_id)
+    .fetch_one(executor)
+    .await
+    .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+    Ok(row.0)
+}
+
 #[async_trait]
 impl A2aTaskStorage for SqliteA2aStorage {
     fn backend_name(&self) -> &'static str {
@@ -1269,15 +1291,7 @@ impl A2aEventStore for SqliteA2aStorage {
             .await
             .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
 
-        let seq: (i64,) = sqlx::query_as(
-            "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-             WHERE tenant = ? AND task_id = ?",
-        )
-        .bind(tenant)
-        .bind(task_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+        let seq = latest_sequence_of(&mut *tx, tenant, task_id).await? + 1;
 
         sqlx::query(
             "INSERT INTO a2a_task_events (tenant, task_id, event_sequence, event_data)
@@ -1285,8 +1299,20 @@ impl A2aEventStore for SqliteA2aStorage {
         )
         .bind(tenant)
         .bind(task_id)
-        .bind(seq.0)
+        .bind(seq)
         .bind(&event_data)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            "UPDATE a2a_tasks SET latest_event_sequence = ?
+             WHERE tenant = ? AND task_id = ? AND latest_event_sequence < ?",
+        )
+        .bind(seq)
+        .bind(tenant)
+        .bind(task_id)
+        .bind(seq)
         .execute(&mut *tx)
         .await
         .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
@@ -1295,7 +1321,7 @@ impl A2aEventStore for SqliteA2aStorage {
             .await
             .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
 
-        Ok(seq.0 as u64)
+        Ok(seq as u64)
     }
 
     async fn get_events_after(
@@ -1326,16 +1352,7 @@ impl A2aEventStore for SqliteA2aStorage {
     }
 
     async fn latest_sequence(&self, tenant: &str, task_id: &str) -> Result<u64, A2aStorageError> {
-        let row: (i64,) = sqlx::query_as(
-            "SELECT COALESCE(MAX(event_sequence), 0) FROM a2a_task_events
-             WHERE tenant = ? AND task_id = ?",
-        )
-        .bind(tenant)
-        .bind(task_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
-        Ok(row.0 as u64)
+        Ok(latest_sequence_of(&self.pool, tenant, task_id).await? as u64)
     }
 
     async fn cleanup_expired(&self) -> Result<u64, A2aStorageError> {
@@ -1512,15 +1529,7 @@ impl A2aAtomicStore for SqliteA2aStorage {
         // Append events with sequence allocation
         let mut sequences = Vec::with_capacity(events.len());
         for event in &events {
-            let seq: (i64,) = sqlx::query_as(
-                "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-                 WHERE tenant = ? AND task_id = ?",
-            )
-            .bind(tenant)
-            .bind(task.id())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+            let seq = latest_sequence_of(&mut *tx, tenant, task.id()).await? + 1;
 
             let event_data = serde_json::to_string(event)
                 .map_err(|e| A2aStorageError::SerializationError(e.to_string()))?;
@@ -1531,13 +1540,13 @@ impl A2aAtomicStore for SqliteA2aStorage {
             )
             .bind(tenant)
             .bind(task.id())
-            .bind(seq.0)
+            .bind(seq)
             .bind(&event_data)
             .execute(&mut *tx)
             .await
             .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
 
-            sequences.push(seq.0 as u64);
+            sequences.push(seq as u64);
         }
 
         // maintain latest_event_sequence UNCONDITIONALLY.
@@ -1681,15 +1690,7 @@ impl A2aAtomicStore for SqliteA2aStorage {
         // StatusUpdate in the SAME transaction.
         let mut sequences = Vec::with_capacity(events.len());
         for event in &events {
-            let seq: (i64,) = sqlx::query_as(
-                "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-                 WHERE tenant = ? AND task_id = ?",
-            )
-            .bind(tenant)
-            .bind(task_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+            let seq = latest_sequence_of(&mut *tx, tenant, task_id).await? + 1;
 
             let event_data = serde_json::to_string(event)
                 .map_err(|e| A2aStorageError::SerializationError(e.to_string()))?;
@@ -1700,7 +1701,7 @@ impl A2aAtomicStore for SqliteA2aStorage {
             )
             .bind(tenant)
             .bind(task_id)
-            .bind(seq.0)
+            .bind(seq)
             .bind(&event_data)
             .execute(&mut *tx)
             .await
@@ -1740,7 +1741,7 @@ impl A2aAtomicStore for SqliteA2aStorage {
                     )
                     .bind(tenant)
                     .bind(task_id)
-                    .bind(seq.0)
+                    .bind(seq)
                     .bind(owner)
                     .bind(now_micros)
                     .execute(&mut *tx)
@@ -1749,7 +1750,7 @@ impl A2aAtomicStore for SqliteA2aStorage {
                 }
             }
 
-            sequences.push(seq.0 as u64);
+            sequences.push(seq as u64);
         }
 
         // maintain latest_event_sequence UNCONDITIONALLY.
@@ -1853,15 +1854,7 @@ impl A2aAtomicStore for SqliteA2aStorage {
         // Append events
         let mut sequences = Vec::with_capacity(events.len());
         for event in &events {
-            let seq: (i64,) = sqlx::query_as(
-                "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-                 WHERE tenant = ? AND task_id = ?",
-            )
-            .bind(tenant)
-            .bind(task.id())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+            let seq = latest_sequence_of(&mut *tx, tenant, task.id()).await? + 1;
 
             let event_data = serde_json::to_string(event)
                 .map_err(|e| A2aStorageError::SerializationError(e.to_string()))?;
@@ -1872,13 +1865,13 @@ impl A2aAtomicStore for SqliteA2aStorage {
             )
             .bind(tenant)
             .bind(task.id())
-            .bind(seq.0)
+            .bind(seq)
             .bind(&event_data)
             .execute(&mut *tx)
             .await
             .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
 
-            sequences.push(seq.0 as u64);
+            sequences.push(seq as u64);
         }
 
         // maintain latest_event_sequence UNCONDITIONALLY.
@@ -3114,6 +3107,12 @@ mod tests {
     async fn test_cleanup_removes_the_push_configs_of_deleted_tasks() {
         let s = storage_with_retention(RetentionConfig::new(1, 1)).await;
         parity_tests::test_cleanup_removes_the_push_configs_of_deleted_tasks(&s, &s, &s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_sequence_continues_after_a_retained_tasks_events_expire() {
+        let s = storage_with_retention(RetentionConfig::new(0, 1)).await;
+        parity_tests::test_sequence_continues_after_a_retained_tasks_events_expire(&s, &s).await;
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]

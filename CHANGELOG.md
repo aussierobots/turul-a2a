@@ -38,6 +38,8 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- On SQLite and PostgreSQL, a task whose events retention had deleted numbered its next event from 1 again. A stream that had already read past that number missed the new events, and their push delivery could be taken as already made.
+- On PostgreSQL, a push config registered while a commit was in progress could be stamped as older than that commit and be delivered its events.
 - Retention left the push configs of deleted tasks behind on the in-memory, SQLite and PostgreSQL stores. They are now removed once no delivery of the task is outstanding.
 - With push delivery enabled, the in-memory store could deadlock when a push config was registered while a task status was being committed.
 - A task stream no longer arms a new poll timer each time an event wakes it.

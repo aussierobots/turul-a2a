@@ -5743,3 +5743,53 @@ pub async fn test_cleanup_removes_the_push_configs_of_deleted_tasks(
     events.cleanup_expired().await.unwrap();
     assert!(!has("a", "cfg-owed").await, "nothing is owed any more");
 }
+
+/// A task that outlives its events keeps numbering from where it was. A
+/// number used twice would be skipped by a subscriber that had already read
+/// it, and its push delivery would look already made.
+///
+/// Call with a store configured for a 1-second event TTL and no task TTL.
+pub async fn test_sequence_continues_after_a_retained_tasks_events_expire(
+    atomic: &dyn A2aAtomicStore,
+    events: &dyn A2aEventStore,
+) {
+    let (tenant, id) = ("default", "seq-kept");
+    let event = || make_status_event_for(id, "ctx-seq", "TASK_STATE_WORKING");
+    atomic
+        .create_task_with_events(tenant, "owner", make_task(id, "ctx-seq"), vec![event()])
+        .await
+        .unwrap();
+    assert_eq!(events.append_event(tenant, id, event()).await.unwrap(), 2);
+
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    events.cleanup_expired().await.unwrap();
+    assert!(
+        events
+            .get_events_after(tenant, id, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(events.latest_sequence(tenant, id).await.unwrap(), 2);
+
+    let (_, sequences) = atomic
+        .update_task_status_with_events(
+            tenant,
+            id,
+            "owner",
+            TaskStatus::new(TaskState::Working),
+            vec![event()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sequences, [3]);
+    assert_eq!(events.append_event(tenant, id, event()).await.unwrap(), 4);
+    let later: Vec<u64> = events
+        .get_events_after(tenant, id, 2)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(seq, _)| seq)
+        .collect();
+    assert_eq!(later, [3, 4]);
+}

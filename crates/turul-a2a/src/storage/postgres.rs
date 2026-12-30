@@ -348,6 +348,28 @@ impl PostgresA2aStorage {
     }
 }
 
+/// The last sequence number a task has used: that of its newest stored event,
+/// or the one recorded on the task where retention has since deleted events.
+async fn latest_sequence_of<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    tenant: &str,
+    task_id: &str,
+) -> Result<i64, A2aStorageError> {
+    let row: (i64,) = sqlx::query_as(
+        "SELECT GREATEST(
+             COALESCE((SELECT MAX(event_sequence) FROM a2a_task_events
+                       WHERE tenant = $1 AND task_id = $2), 0),
+             COALESCE((SELECT latest_event_sequence FROM a2a_tasks
+                       WHERE tenant = $1 AND task_id = $2), 0))",
+    )
+    .bind(tenant)
+    .bind(task_id)
+    .fetch_one(executor)
+    .await
+    .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+    Ok(row.0)
+}
+
 #[async_trait]
 impl A2aTaskStorage for PostgresA2aStorage {
     fn backend_name(&self) -> &'static str {
@@ -952,10 +974,10 @@ impl A2aPushNotificationStorage for PostgresA2aStorage {
 
         // Causal-floor CAS: SERIALIZABLE tx reading
         // `latest_event_sequence` and inserting the config with
-        // `registered_after_event_sequence = seq_read`. A concurrent
-        // `update_task_status_with_events` committing between our
-        // read and our INSERT triggers a serialization failure
-        // (SQLSTATE 40001); the outer loop retries with backoff.
+        // `registered_after_event_sequence = seq_read`. The read locks the
+        // task row, because the event writers run at READ COMMITTED and
+        // would otherwise go unnoticed: it waits for a commit in progress,
+        // then fails with SQLSTATE 40001 and the outer loop retries.
         const MAX_ATTEMPTS: u32 = 5;
         let backoffs_ms: [u64; 4] = [10, 50, 250, 1000];
         for attempt in 0..MAX_ATTEMPTS {
@@ -971,7 +993,7 @@ impl A2aPushNotificationStorage for PostgresA2aStorage {
 
             let read_result: Result<Option<i64>, _> = sqlx::query_scalar(
                 "SELECT latest_event_sequence FROM a2a_tasks
-                 WHERE tenant = $1 AND task_id = $2",
+                 WHERE tenant = $1 AND task_id = $2 FOR SHARE",
             )
             .bind(tenant)
             .bind(&config.task_id)
@@ -1232,17 +1254,7 @@ impl A2aEventStore for PostgresA2aStorage {
             .await
             .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
 
-        let seq: Option<i64> = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-             WHERE tenant = $1 AND task_id = $2",
-        )
-        .bind(tenant)
-        .bind(task_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
-
-        let seq = seq.unwrap_or(1);
+        let seq = latest_sequence_of(&mut *tx, tenant, task_id).await? + 1;
 
         sqlx::query(
             "INSERT INTO a2a_task_events (tenant, task_id, event_sequence, event_data)
@@ -1252,6 +1264,17 @@ impl A2aEventStore for PostgresA2aStorage {
         .bind(task_id)
         .bind(seq)
         .bind(&event_data)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            "UPDATE a2a_tasks SET latest_event_sequence = $1
+             WHERE tenant = $2 AND task_id = $3 AND latest_event_sequence < $1",
+        )
+        .bind(seq)
+        .bind(tenant)
+        .bind(task_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
@@ -1291,16 +1314,7 @@ impl A2aEventStore for PostgresA2aStorage {
     }
 
     async fn latest_sequence(&self, tenant: &str, task_id: &str) -> Result<u64, A2aStorageError> {
-        let row: Option<i64> = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(event_sequence), 0) FROM a2a_task_events
-             WHERE tenant = $1 AND task_id = $2",
-        )
-        .bind(tenant)
-        .bind(task_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
-        Ok(row.unwrap_or(0) as u64)
+        Ok(latest_sequence_of(&self.pool, tenant, task_id).await? as u64)
     }
 
     async fn cleanup_expired(&self) -> Result<u64, A2aStorageError> {
@@ -1474,16 +1488,7 @@ impl A2aAtomicStore for PostgresA2aStorage {
 
         let mut sequences = Vec::with_capacity(events.len());
         for event in &events {
-            let seq: Option<i64> = sqlx::query_scalar(
-                "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-                 WHERE tenant = $1 AND task_id = $2",
-            )
-            .bind(tenant)
-            .bind(task.id())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
-            let seq = seq.unwrap_or(1);
+            let seq = latest_sequence_of(&mut *tx, tenant, task.id()).await? + 1;
 
             let event_data = serde_json::to_value(event)
                 .map_err(|e| A2aStorageError::SerializationError(e.to_string()))?;
@@ -1642,16 +1647,7 @@ impl A2aAtomicStore for PostgresA2aStorage {
         // StatusUpdate in the SAME transaction.
         let mut sequences = Vec::with_capacity(events.len());
         for event in &events {
-            let seq: Option<i64> = sqlx::query_scalar(
-                "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-                 WHERE tenant = $1 AND task_id = $2",
-            )
-            .bind(tenant)
-            .bind(task_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
-            let seq = seq.unwrap_or(1);
+            let seq = latest_sequence_of(&mut *tx, tenant, task_id).await? + 1;
 
             let event_data = serde_json::to_value(event)
                 .map_err(|e| A2aStorageError::SerializationError(e.to_string()))?;
@@ -1811,16 +1807,7 @@ impl A2aAtomicStore for PostgresA2aStorage {
 
         let mut sequences = Vec::with_capacity(events.len());
         for event in &events {
-            let seq: Option<i64> = sqlx::query_scalar(
-                "SELECT COALESCE(MAX(event_sequence), 0) + 1 FROM a2a_task_events
-                 WHERE tenant = $1 AND task_id = $2",
-            )
-            .bind(tenant)
-            .bind(task.id())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| A2aStorageError::DatabaseError(e.to_string()))?;
-            let seq = seq.unwrap_or(1);
+            let seq = latest_sequence_of(&mut *tx, tenant, task.id()).await? + 1;
 
             let event_data = serde_json::to_value(event)
                 .map_err(|e| A2aStorageError::SerializationError(e.to_string()))?;
@@ -2991,6 +2978,53 @@ mod tests {
 
     // TTL / retention cleanup parity.
 
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_config_registered_during_a_commit_is_stamped_after_it() {
+        let s = storage().await;
+        let task_id = format!("floor-{}", uuid::Uuid::now_v7());
+        let task = Task::new(
+            &task_id,
+            turul_a2a_types::TaskStatus::new(turul_a2a_types::TaskState::Working),
+        );
+        A2aTaskStorage::create_task(&s, "t", "owner", task)
+            .await
+            .unwrap();
+
+        // A commit that has advanced the task's sequence and not finished.
+        let mut commit = s.pool.begin().await.unwrap();
+        sqlx::query("UPDATE a2a_tasks SET latest_event_sequence = 5 WHERE task_id = $1")
+            .bind(&task_id)
+            .execute(&mut *commit)
+            .await
+            .unwrap();
+
+        let config = turul_a2a_proto::TaskPushNotificationConfig {
+            tenant: "t".into(),
+            id: "cfg".into(),
+            task_id: task_id.clone(),
+            url: "https://example.invalid/floor".into(),
+            token: String::new(),
+            authentication: None,
+        };
+        let (created, ()) = tokio::join!(
+            A2aPushNotificationStorage::create_config(&s, "t", config),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                commit.commit().await.unwrap();
+            }
+        );
+        created.unwrap();
+
+        let floor: i64 = sqlx::query_scalar(
+            "SELECT registered_after_event_sequence FROM a2a_push_configs WHERE task_id = $1",
+        )
+        .bind(&task_id)
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+        assert_eq!(floor, 5);
+    }
+
     async fn storage_with_retention(
         retention: crate::storage::RetentionConfig,
     ) -> PostgresA2aStorage {
@@ -3019,6 +3053,12 @@ mod tests {
     async fn test_cleanup_removes_the_push_configs_of_deleted_tasks() {
         let s = storage_with_retention(crate::storage::RetentionConfig::new(1, 1)).await;
         parity_tests::test_cleanup_removes_the_push_configs_of_deleted_tasks(&s, &s, &s, &s).await;
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn test_sequence_continues_after_a_retained_tasks_events_expire() {
+        let s = storage_with_retention(crate::storage::RetentionConfig::new(0, 1)).await;
+        parity_tests::test_sequence_continues_after_a_retained_tasks_events_expire(&s, &s).await;
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
