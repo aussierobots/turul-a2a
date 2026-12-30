@@ -125,6 +125,11 @@ type PendingDispatchKey = (String, String, u64);
 /// surface.
 type EventLog = VecDeque<(u64, StreamEvent, Instant)>;
 
+/// The most rows a cleanup handles in one hold of a write lock. A request
+/// takes these locks many times, and each time can wait behind a hold, so
+/// the holds are kept far shorter than the delete batches of a database.
+const MAX_ROWS_PER_HOLD: usize = 16;
+
 /// What a sweep did with one map entry.
 struct Swept {
     /// Rows deleted, or one for an entry that was only examined.
@@ -164,25 +169,32 @@ async fn sweep<K: Hash + Eq, V>(
         let mut guard = map.write().await;
         let end = end.get_or_insert(guard.len());
         let mut budget = batch;
+        let mut removed = Vec::new();
+        let mut done = false;
         while budget > 0 {
-            if at >= *end {
-                return deleted;
-            }
-            let Some((_, value)) = guard.get_index_mut(at) else {
-                return deleted;
+            let next = guard.get_index_mut(at).filter(|_| at < *end);
+            let Some((_, value)) = next else {
+                done = true;
+                break;
             };
             let swept = visit(value, budget);
             deleted += swept.deleted;
             budget = budget.saturating_sub(swept.work.max(1));
             if swept.remove_entry {
                 // The last entry takes this position and is visited next.
-                guard.swap_remove_index(at);
+                removed.extend(guard.swap_remove_index(at));
                 *end = (*end).min(guard.len());
             } else if !swept.unfinished {
                 at += 1;
             }
         }
         drop(guard);
+        // Freed outside the lock: an expired task takes far longer to free
+        // than to remove, and every request wants the lock several times.
+        drop(removed);
+        if done {
+            return deleted;
+        }
         yield_now().await;
     }
 }
@@ -1090,7 +1102,7 @@ impl A2aEventStore for InMemoryA2aStorage {
     async fn cleanup_expired(&self) -> Result<u64, A2aStorageError> {
         let task_ttl_seconds = self.retention.task_ttl_seconds;
         let event_ttl_seconds = self.retention.event_ttl_seconds;
-        let batch = self.retention.batch();
+        let batch = self.retention.batch().min(MAX_ROWS_PER_HOLD);
         let now = std::time::SystemTime::now();
 
         // Failed push deliveries past their retention, independent of
@@ -2221,6 +2233,17 @@ mod tests {
         }
         assert!(holds >= 5, "ten tasks in twos took {holds} holds");
         assert_eq!(s.task_count().await.unwrap(), 0);
+    }
+
+    #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
+    async fn a_large_batch_size_does_not_lengthen_a_lock_hold() {
+        let s = storage().with_retention(RetentionConfig::new(5, 0));
+        completed_tasks(&s, "a", 40).await;
+        age(&s, "a").await;
+
+        let mut sweep = std::pin::pin!(s.cleanup_expired());
+        assert!(futures::poll!(sweep.as_mut()).is_pending());
+        assert_eq!(s.task_count().await.unwrap(), 40 - MAX_ROWS_PER_HOLD);
     }
 
     #[turul_rt::test(runtime = turul_rt_tokio::Runtime)]
