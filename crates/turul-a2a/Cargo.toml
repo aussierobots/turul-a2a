@@ -59,6 +59,7 @@ percent-encoding = { workspace = true }
 serde_urlencoded = { workspace = true }
 http = { workspace = true }
 futures = { workspace = true }
+indexmap = { workspace = true }
 event-listener = { workspace = true }
 tokio-stream = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }

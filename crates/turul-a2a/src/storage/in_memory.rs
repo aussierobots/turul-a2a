@@ -1,12 +1,14 @@
 //! In-memory storage backend, the default for tests and single-process servers.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::Hash;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use indexmap::IndexMap;
 use tokio::sync::RwLock;
 use turul_a2a_types::{Artifact, Message, Task, TaskStatus};
 
@@ -144,44 +146,75 @@ impl Swept {
     }
 }
 
-/// Visits every entry of `map` in key order and returns the rows deleted.
-/// The write lock is released, and other tasks are let run, after each
-/// `batch` of work; `visit` is given what remains of the batch. The sweep
-/// resumes where it stopped, so it reads each entry once.
-async fn sweep<K: Ord + Clone, V>(
-    map: &RwLock<BTreeMap<K, V>>,
+/// Visits the entries of `map` and returns the rows deleted. The write lock
+/// is released, and other tasks are let run, after each `batch` of work;
+/// `visit` is given what remains of the batch. The sweep resumes at the
+/// position where it stopped and ends where the map ended when it began. An
+/// entry that a concurrent removal moves behind that position waits for the
+/// next sweep.
+async fn sweep<K: Hash + Eq, V>(
+    map: &RwLock<IndexMap<K, V>>,
     batch: usize,
     mut visit: impl FnMut(&mut V, usize) -> Swept,
+) -> u64 {
+    let mut at = 0;
+    let mut end = None;
+    let mut deleted = 0;
+    loop {
+        let mut guard = map.write().await;
+        let end = end.get_or_insert(guard.len());
+        let mut budget = batch;
+        while budget > 0 {
+            if at >= *end {
+                return deleted;
+            }
+            let Some((_, value)) = guard.get_index_mut(at) else {
+                return deleted;
+            };
+            let swept = visit(value, budget);
+            deleted += swept.deleted;
+            budget = budget.saturating_sub(swept.work.max(1));
+            if swept.remove_entry {
+                // The last entry takes this position and is visited next.
+                guard.swap_remove_index(at);
+                *end = (*end).min(guard.len());
+            } else if !swept.unfinished {
+                at += 1;
+            }
+        }
+        drop(guard);
+        yield_now().await;
+    }
+}
+
+/// [`sweep`] for an ordered map, resuming after the last key it visited.
+async fn sweep_ordered<K: Ord + Clone, V>(
+    map: &RwLock<BTreeMap<K, V>>,
+    batch: usize,
+    expired: impl Fn(&V) -> bool,
 ) -> u64 {
     let mut from: Bound<K> = Bound::Unbounded;
     let mut deleted = 0;
     loop {
         let mut guard = map.write().await;
-        let mut budget = batch;
+        let mut examined = 0;
+        let mut last = None;
         let mut remove = Vec::new();
-        let mut resume = None;
-        for (key, value) in guard.range_mut((from, Bound::Unbounded)) {
-            let swept = visit(value, budget);
-            deleted += swept.deleted;
-            budget = budget.saturating_sub(swept.work.max(1));
-            if swept.remove_entry {
+        for (key, value) in guard.range((from, Bound::Unbounded)).take(batch) {
+            examined += 1;
+            last = Some(key);
+            if expired(value) {
                 remove.push(key.clone());
             }
-            if swept.unfinished {
-                resume = Some(Bound::Included(key.clone()));
-                break;
-            }
-            if budget == 0 {
-                resume = Some(Bound::Excluded(key.clone()));
-                break;
-            }
         }
+        let next = last.filter(|_| examined == batch).cloned();
+        deleted += remove.len() as u64;
         for key in remove {
             guard.remove(&key);
         }
         drop(guard);
-        match resume {
-            Some(next) => from = next,
+        match next {
+            Some(key) => from = Bound::Excluded(key),
             None => return deleted,
         }
         yield_now().await;
@@ -195,7 +228,8 @@ impl InMemoryA2aStorage {
     /// any of these keeps its counter, so its sequence never goes back.
     /// Holds the locks for `batch` counters at a time.
     async fn forget_counters(&self, batch: usize) {
-        let mut from: Bound<EventKey> = Bound::Unbounded;
+        let mut at = 0;
+        let mut end = None;
         loop {
             // In the order the atomic commits take them.
             let tasks = self.tasks.read().await;
@@ -204,39 +238,35 @@ impl InMemoryA2aStorage {
             let pending = self.pending_dispatches.read().await;
             let claims = self.push_delivery_claims.read().await;
 
-            let mut examined = 0;
-            let mut last = None;
-            let mut remove = Vec::new();
-            for (key, _) in counters.range((from, Bound::Unbounded)).take(batch) {
-                examined += 1;
-                last = Some(key);
-                if tasks.contains_key(key) || events.contains_key(key) {
-                    continue;
+            let end = end.get_or_insert(counters.len());
+            for _ in 0..batch {
+                if at >= *end {
+                    return;
                 }
+                let Some((key, _)) = counters.get_index(at) else {
+                    return;
+                };
                 let (tenant, task_id) = key;
-                let dispatch_pending = pending
-                    .range((tenant.clone(), task_id.clone(), 0)..)
-                    .next()
-                    .is_some_and(|((t, id, _), _)| t == tenant && id == task_id);
-                let delivering = claims
-                    .range((tenant.clone(), task_id.clone(), 0, String::new())..)
-                    .take_while(|((t, id, ..), _)| t == tenant && id == task_id)
-                    .any(|(_, claim)| {
-                        matches!(claim.status, ClaimStatus::Pending | ClaimStatus::Attempting)
-                    });
-                if !dispatch_pending && !delivering {
-                    remove.push(key.clone());
+                let referenced = tasks.contains_key(key)
+                    || events.contains_key(key)
+                    || pending
+                        .range((tenant.clone(), task_id.clone(), 0)..)
+                        .next()
+                        .is_some_and(|((t, id, _), _)| t == tenant && id == task_id)
+                    || claims
+                        .range((tenant.clone(), task_id.clone(), 0, String::new())..)
+                        .take_while(|((t, id, ..), _)| t == tenant && id == task_id)
+                        .any(|(_, claim)| {
+                            matches!(claim.status, ClaimStatus::Pending | ClaimStatus::Attempting)
+                        });
+                if referenced {
+                    at += 1;
+                } else {
+                    counters.swap_remove_index(at);
+                    *end = (*end).min(counters.len());
                 }
-            }
-            let next = last.filter(|_| examined == batch).cloned();
-            for key in remove {
-                counters.remove(&key);
             }
             drop((tasks, counters, events, pending, claims));
-            match next {
-                Some(key) => from = Bound::Excluded(key),
-                None => return,
-            }
             yield_now().await;
         }
     }
@@ -263,10 +293,10 @@ async fn yield_now() {
 /// the server consumes is backed by one concrete instance.
 #[derive(Clone)]
 pub struct InMemoryA2aStorage {
-    tasks: Arc<RwLock<BTreeMap<TaskKey, StoredTask>>>,
+    tasks: Arc<RwLock<IndexMap<TaskKey, StoredTask>>>,
     push_configs: Arc<RwLock<HashMap<PushConfigKey, StoredPushConfig>>>,
-    events: Arc<RwLock<BTreeMap<EventKey, EventLog>>>,
-    event_counters: Arc<RwLock<BTreeMap<EventKey, u64>>>,
+    events: Arc<RwLock<IndexMap<EventKey, EventLog>>>,
+    event_counters: Arc<RwLock<IndexMap<EventKey, u64>>>,
     push_delivery_claims: Arc<RwLock<BTreeMap<PushDeliveryKey, StoredDeliveryClaim>>>,
     pending_dispatches: Arc<RwLock<BTreeMap<PendingDispatchKey, StoredPendingDispatch>>>,
     /// opt-in: when true, `update_task_status_with_events`
@@ -305,10 +335,10 @@ impl InMemoryA2aStorage {
     /// Creates an empty store with retention and push-dispatch markers disabled.
     pub fn new() -> Self {
         Self {
-            tasks: Arc::new(RwLock::new(BTreeMap::new())),
+            tasks: Arc::new(RwLock::new(IndexMap::new())),
             push_configs: Arc::new(RwLock::new(HashMap::new())),
-            events: Arc::new(RwLock::new(BTreeMap::new())),
-            event_counters: Arc::new(RwLock::new(BTreeMap::new())),
+            events: Arc::new(RwLock::new(IndexMap::new())),
+            event_counters: Arc::new(RwLock::new(IndexMap::new())),
             push_delivery_claims: Arc::new(RwLock::new(BTreeMap::new())),
             pending_dispatches: Arc::new(RwLock::new(BTreeMap::new())),
             push_dispatch_enabled: false,
@@ -444,7 +474,7 @@ impl A2aTaskStorage for InMemoryA2aStorage {
         let mut tasks = self.tasks.write().await;
         match tasks.get(&key) {
             Some(stored) if stored.owner == owner => {
-                tasks.remove(&key);
+                tasks.swap_remove(&key);
                 Ok(true)
             }
             _ => Ok(false),
@@ -1065,8 +1095,8 @@ impl A2aEventStore for InMemoryA2aStorage {
 
         // Failed push deliveries past their retention, independent of
         // the task and event TTLs.
-        let mut removed = sweep(&self.push_delivery_claims, batch, |row, _| {
-            Swept::row(row.status == ClaimStatus::GaveUp && row.expires_at < now)
+        let mut removed = sweep_ordered(&self.push_delivery_claims, batch, |row| {
+            row.status == ClaimStatus::GaveUp && row.expires_at < now
         })
         .await;
 
